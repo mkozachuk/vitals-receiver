@@ -14,6 +14,7 @@
     "demo": "tsx scripts/demo.ts",
     "silence:check": "tsx scripts/silence-check.ts",
     "deliveries": "tsx scripts/deliveries.ts",
+    "mcp": "tsx src/mcp-stdio.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "token:mint": "tsx scripts/mint-token.ts",
@@ -21,8 +22,7 @@
     "service:uninstall": "node scripts/service.mjs uninstall",
     "service:verify": "node scripts/service.mjs verify",
     "service:logs": "node scripts/service.mjs logs",
-    "restart": "node scripts/service.mjs restart",
-    "mcp": "tsx src/mcp-stdio.ts"
+    "restart": "node scripts/service.mjs restart"
   },
   "dependencies": {
     "better-sqlite3": "^12.6.0",
