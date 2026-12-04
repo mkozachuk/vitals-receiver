@@ -185,6 +185,10 @@ export interface DashboardOptions {
   deliveryLimit?: number;
   runLimit?: number;
   workoutLimit?: number;
+  /** Source ids in priority order; the step sparkline prefers these over the highest total. */
+  sourcePriority?: string[];
+  /** Display names keyed by source id (same map the fitness face uses). */
+  sourceNames?: Record<string, string>;
 }
 
 const pad = (n: number): string => String(n).padStart(2, "0");
@@ -424,7 +428,13 @@ export function buildDashboard(db: Db, options: DashboardOptions): Dashboard {
        GROUP BY day, source`,
     )
     .all({ type: STEP_TYPE, since: sparkSince }) as SourceDayRow[];
-  const steps: DayValue[] = resolveDays(stepRows, sparkAxis, localDay(now)).map((p) => ({
+  const steps: DayValue[] = resolveDays(
+    stepRows,
+    sparkAxis,
+    localDay(now),
+    options.sourcePriority ?? [],
+    options.sourceNames ?? {},
+  ).map((p) => ({
     day: p.day,
     value: p.value,
     samples: p.samples,

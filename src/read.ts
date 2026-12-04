@@ -102,6 +102,8 @@ export function buildReadServer(deps: ReadDeps): FastifyInstance {
       dbPath: config.dbPath,
       truncatedAfterMinutes: config.truncatedAfterMinutes,
       now: now(),
+      sourcePriority: config.sourcePriority,
+      sourceNames: config.sourceNames,
     });
 
   const fitness = () =>
