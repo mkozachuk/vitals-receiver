@@ -21,7 +21,8 @@
     "service:uninstall": "node scripts/service.mjs uninstall",
     "service:verify": "node scripts/service.mjs verify",
     "service:logs": "node scripts/service.mjs logs",
-    "restart": "node scripts/service.mjs restart"
+    "restart": "node scripts/service.mjs restart",
+    "mcp": "tsx src/mcp-stdio.ts"
   },
   "dependencies": {
     "better-sqlite3": "^12.6.0",

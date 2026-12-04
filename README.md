@@ -920,6 +920,93 @@ outside view on both; healthd's own delivery log is the inside one.
 
 ---
 
+## MCP
+
+`src/mcp-stdio.ts` is a read-only [Model Context Protocol](https://modelcontextprotocol.io)
+server over stdio: an agent client (Claude Code, a desktop MCP client) can ask
+the store questions without a browser and without a second copy of the data.
+
+**Placement: stdio, spawned by the client.** The client starts the process and
+talks newline-delimited JSON-RPC 2.0 on its stdin and stdout. There is **no
+listener and no port**: nothing in the daemon changes, nothing needs a restart,
+and the process lives exactly as long as the client's session. It opens the
+store itself: `--db <path>`, else `VITALS_DB`, else the same default location
+the daemon uses. stdout carries protocol messages only; log lines go to stderr;
+closing stdin ends it with exit 0. Protocol revisions answered: `2025-11-25`
+(default), `2025-06-18`, `2025-03-26`.
+
+**No auth, because stdio.** The MCP specification says a stdio server SHOULD NOT
+follow its authorization section. The exposure is the **same user**: whoever can
+spawn this process can already read the store file directly, so a credential
+here would protect nothing. It never reads the ingest credential and opens no
+socket. Do not put it behind a network bridge without adding real auth first.
+
+**Tools.** Four, every one annotated `readOnlyHint: true`:
+
+| tool | answers | caps |
+| --- | --- | --- |
+| `query_metric` | one of the 22 quantity types over a range: `raw` samples, `hour` or `day` buckets. Cumulative types resolve each day to **one** source, losers listed (the double-count rule above); per hour they stay per source. Mean types aggregate across sources (`n`, `min`, `mean`, `max`). Units as stored, plus `display_unit` and `scale` from the catalog. | `raw`/`hour` span ≤ 31 days, `day` ≤ 366; `limit` 1–500 (default 200) |
+| `query_sleep` | per night, filed under the local day of waking: asleep hours (core, deep, REM, unspecified), with in bed and awake listed apart and never counted as sleep. Several sleep sources on one night are added, and `sources` names them. | span ≤ 92 days |
+| `list_workouts` | workouts in a range, oldest first, optionally one activity (name or numeric type) | span ≤ 366 days; `limit` 1–200 (default 50) |
+| `list_metrics` | all 24 catalog types with sample count and first/last sample time; absent types listed with `n: 0`, so *not exported* is a reading | 24 rows |
+
+Time arguments are RFC 3339 date-times **with an offset** (`Z` or `+hh:mm`), or a
+bare `YYYY-MM-DD` meaning the receiver-local calendar day (as an end, that whole
+day is included). A date-time without an offset is refused, never guessed. Spans
+get one hour of slack for a DST change. Every result carries `start`/`end` in
+UTC and `timezone`, the IANA zone the day and hour buckets were cut in (the
+receiver process's own), and comes back as `structuredContent` plus the same
+JSON in one text block. Every serialized result is at most **50,000
+characters**; past a `limit` or that size the result says `truncated: true` and
+gives `next_start`, so the next page is the same call with `start = next_start`.
+A bad argument is a tool result with `isError: true` whose text names the
+argument (and the cap, when it is one).
+
+**Read-only, in layers** (all in `tests/mcp.test.ts`):
+
+1. The connection is opened read-only by SQLite (`readonly: true,
+   fileMustExist: true`), so a missing store is an error, never a new file. It
+   never goes through the daemon's open path, which migrates on open. Tests:
+   *an INSERT through the tool handle throws*; *a missing store is an error, and
+   the file is not created*.
+2. Startup prepares every statement once and refuses to serve unless each one
+   reports `stmt.readonly === true` and the handle itself is read-only. Test:
+   *startup refuses a writable handle and any statement that could write*.
+3. Nothing that writes is in scope: the MCP sources import the catalog, the day
+   helpers and the source resolver, never the store object, the listeners or the
+   credential. Test: *the MCP sources import no writer, listener or credential
+   module and never name them*.
+4. Proof by firing at it: all four tools called through the spawned process, and
+   the store's `samples`, `deliveries`, `meta` row counts, `user_version` and the
+   file's sha256 are unchanged. It is also served while a writer holds the store
+   open in WAL mode, and with every writer closed.
+
+**Connecting a client.** Paths are placeholders; `--db` can be left out for the
+default location.
+
+```bash
+claude mcp add --transport stdio vitals -- \
+  /path/to/vitals/node_modules/.bin/tsx /path/to/vitals/src/mcp-stdio.ts --db /path/to/vitals.db
+```
+
+```json
+{
+  "mcpServers": {
+    "vitals": {
+      "command": "/path/to/vitals/node_modules/.bin/tsx",
+      "args": ["/path/to/vitals/src/mcp-stdio.ts", "--db", "/path/to/vitals.db"]
+    }
+  }
+}
+```
+
+Node 22 has to be the `node` on the PATH the client spawns with (tsx starts
+through `env node`, and `better-sqlite3` is built for 22's ABI). Launching
+through npm works only silenced, `npm run -s mcp -- --db <path>`: without `-s`
+npm prints its banner onto stdout and the client reads it as a broken message.
+
+---
+
 ## Open decisions — the owner's, not this repo's
 
 Named here as open rather than quietly defaulted:
@@ -1061,6 +1148,8 @@ src/sources.ts     which device's number is the day's number (the double-count f
 src/render.ts      the /pipe page: HTML + CSS + hand-rolled inline SVG sparklines
 src/render-fitness.ts  the / page: rings, bars, ranges, and the stylesheet
 src/server.ts      wiring, both listen() calls, signal handling, the running sha
+src/mcp-tools.ts   the four MCP tools, their caps, the read-only handle and its startup checks
+src/mcp-stdio.ts   the MCP entry: newline-delimited JSON-RPC over stdio, no listener (`npm run -s mcp`)
 scripts/           token minting, LaunchAgent template, install/uninstall/verify, demo seeding, silence check, deliveries report
 scripts/service.mjs the npm service verbs: Windows -> scripts/windows/, everything else -> scripts/service.sh
 scripts/service.sh the npm service verbs, switched on `uname -s` (Darwin: the scripts above; Linux: scripts/linux/)
