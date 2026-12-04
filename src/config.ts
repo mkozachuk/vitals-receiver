@@ -97,6 +97,11 @@ function nameMap(raw: string | undefined): Record<string, string> {
   return out;
 }
 
+/** The two source-resolution settings alone, parsed exactly as loadConfig parses them. Never throws. */
+export function sourceSettings(env: NodeJS.ProcessEnv = process.env): { sourcePriority: string[]; sourceNames: Record<string, string> } {
+  return { sourcePriority: list(env.VITALS_SOURCE_PRIORITY), sourceNames: nameMap(env.VITALS_SOURCE_NAMES) };
+}
+
 function thirdRing(raw: string | undefined): "stand" | "sleep" | "off" {
   if (raw === undefined || raw === "") return "stand";
   if (raw === "stand" || raw === "sleep" || raw === "off") return raw;

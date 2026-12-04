@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db.js";
 import { envelopeSchema, sampleSchema, type Sample } from "../src/envelope.js";
@@ -481,8 +481,17 @@ async function main(): Promise<void> {
 
 // Importable for tests -- running the seed is a side effect, so it happens
 // only when this file is the thing that was invoked.
-const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invoked) {
+// Compared by real path, so an entry named through a symlink still runs.
+function isEntry(): boolean {
+  const argv1 = process.argv[1];
+  if (argv1 === undefined) return false;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (isEntry()) {
   main().catch((error: unknown) => {
     process.stderr.write(`vitals demo failed: ${String(error)}\n`);
     process.exit(1);

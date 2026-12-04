@@ -140,10 +140,17 @@ export interface ToolContext {
   now?: () => Date;
   /** Result size cap in characters. The server uses MAX_RESULT_CHARS. */
   maxChars?: number;
+  /** Source-id prefixes in priority order: which source wins a day. Default none. */
+  sourcePriority?: string[];
+  /** Display names by source prefix. Passed for parity with the dashboard; no output field uses them. */
+  sourceNames?: Record<string, string>;
 }
 
 /** Opens nothing: takes a handle that must already be read-only, and proves it. */
-export function createContext(db: ReadDb, opts: { now?: () => Date; maxChars?: number } = {}): ToolContext {
+export function createContext(
+  db: ReadDb,
+  opts: { now?: () => Date; maxChars?: number; sourcePriority?: string[]; sourceNames?: Record<string, string> } = {},
+): ToolContext {
   if (db.readonly !== true) throw new Error("the tool handle must be opened read-only");
   return { db, stmts: prepareStatements(db), ...opts };
 }
@@ -389,7 +396,7 @@ function queryMetric(ctx: ToolContext, a: z.output<typeof queryMetricInput>): ob
     const bySource = ctx.stmts.metricDayBySource.all(params) as SourceDayRow[];
     const axis = [...new Set(bySource.map((r) => r.day))].sort();
     const today = localDay(ctx.now?.() ?? new Date());
-    rows = resolveDays(bySource, axis, today)
+    rows = resolveDays(bySource, axis, today, ctx.sourcePriority ?? [], ctx.sourceNames ?? {})
       .filter((p) => p.present)
       .map((p) => ({
         day: p.day,

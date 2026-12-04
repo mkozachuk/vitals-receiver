@@ -1005,6 +1005,10 @@ through `env node`, and `better-sqlite3` is built for 22's ABI). Launching
 through npm works only silenced, `npm run -s mcp -- --db <path>`: without `-s`
 npm prints its banner onto stdout and the client reads it as a broken message.
 
+A read-only open of a WAL store still creates `<db>-shm` and `<db>-wal` beside
+the database, so the MCP client's user needs write permission on the store's
+**directory**. It never needs write permission on the database file itself.
+
 ---
 
 ## Open decisions — the owner's, not this repo's

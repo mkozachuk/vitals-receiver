@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "./config.js";
+import { loadConfig, sourceSettings } from "./config.js";
 import { callTool, createContext, listTools, openReadOnly, type ToolContext } from "./mcp-tools.js";
 
 /**
@@ -121,7 +121,7 @@ export function main(argv: string[] = process.argv.slice(2)): void {
   try {
     const db = openReadOnly(dbPath);
     try {
-      ctx = createContext(db);
+      ctx = createContext(db, sourceSettings(process.env));
     } catch (error) {
       db.close();
       throw error;

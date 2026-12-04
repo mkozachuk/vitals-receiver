@@ -12,7 +12,8 @@ import { generate, parseArgs } from "../scripts/demo.js";
 import { localDay } from "../src/dashboard.js";
 import { openDb, type Db } from "../src/db.js";
 import { envelopeSchema } from "../src/envelope.js";
-import { CATALOG } from "../src/fitness.js";
+import { sourceSettings } from "../src/config.js";
+import { buildFitness, CATALOG } from "../src/fitness.js";
 import { handleLine, LATEST_PROTOCOL_VERSION } from "../src/mcp-stdio.js";
 import {
   assertReadonly,
@@ -524,10 +525,16 @@ interface Run {
 }
 
 /** The real entry, spawned as a client would. Resolves first; the caller asserts. */
-function runServer(args: string[], lines: string[], entry = "src/mcp-stdio.ts"): Promise<Run> {
+function runServer(
+  args: string[],
+  lines: string[],
+  entry = "src/mcp-stdio.ts",
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Run> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["--import", "tsx", entry, ...args], {
       cwd: REPO,
+      env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -683,5 +690,172 @@ describe("stdio protocol (M6) and the full-run proof (M3.4, M3.5)", () => {
     assert.equal((handleLine(ctx, JSON.stringify({ jsonrpc: "2.0", id: null, method: "ping" })) as Out).error.code, -32600);
     assert.equal((handleLine(ctx, JSON.stringify({ jsonrpc: "1.0", id: 4, method: "ping" })) as Out).error.code, -32600);
     assert.equal((handleLine(ctx, rpc(5, "tools/call", {})) as Out).error.code, -32602);
+  });
+});
+
+// --- NB-989: source priority, unrelated config, demo entry by real path -------
+
+const LOW = "com.example.lowsrc";
+const HIGH = "com.example.highsrc";
+const PRIO_DAY = dayBack(3);
+
+/** One day of steps from two sources; LOW has the smaller total. Returns the store path. */
+function seedTwoSources(name: string): string {
+  const dbPath = path.join(tmp, name);
+  const db = openDb(dbPath);
+  const store = createStore(db, { dbPath, tokenHeader: "x-vitals-token", truncatedAfterMinutes: 60 });
+  const at = (h: number): Date => new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - 3, h);
+  const mk = (source: string, h: number, value: number): Record<string, unknown> => ({
+    kind: "quantity",
+    uuid: `00000000-0000-4000-8000-${source === LOW ? "1" : "2"}${String(h).padStart(11, "0")}`,
+    id: `${source}-${h}`,
+    type: STEPS,
+    group: "activity",
+    source,
+    start: at(h).toISOString(),
+    end: at(h + 1).toISOString(),
+    value,
+    unit: "count",
+  });
+  const samples = [mk(LOW, 9, 1000), mk(HIGH, 9, 4000), mk(HIGH, 10, 3000)] as never[];
+  const envelope = envelopeSchema.parse({
+    schemaVersion: 1,
+    connectivityTest: false,
+    exportId: "DEM0FEED-0000-4000-8000-000000000002",
+    generatedAt: NOW.toISOString(),
+    batchSequence: 1,
+    isFinalBatch: true,
+    windowStart: new Date(NOW.getTime() - 10 * DAY_MS).toISOString(),
+    windowEnd: NOW.toISOString(),
+    samples,
+  });
+  const receivedAt = new Date(NOW.getTime() - 1000).toISOString();
+  store.storeBatch(envelope, samples, receivedAt, 1000);
+  db.close();
+  return dbPath;
+}
+
+function dayRow(run: Run): Out {
+  const r = replies(run).get(1)?.result;
+  assert.notEqual(r?.isError, true, JSON.stringify(r));
+  return r.structuredContent.rows[0] as Out;
+}
+
+function envWith(extra: Record<string, string>, drop: string[] = []): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  for (const k of drop) delete env[k];
+  return env;
+}
+
+const stepsCall = rpc(1, "tools/call", {
+  name: "query_metric",
+  arguments: { metric: STEPS, bucket: "day", start: PRIO_DAY, end: PRIO_DAY },
+});
+
+describe("NB-989 source priority in the MCP server", () => {
+  it("S1.1 the priority source wins in MCP and in buildFitness, and without priority the larger total wins", () => {
+    const dbPath = seedTwoSources("prio.db");
+    const db = openReadOnly(dbPath);
+    const run = (opts: object): Out => {
+      const c = createContext(db, { now: () => NOW, ...opts });
+      return ok("query_metric", { metric: STEPS, bucket: "day", start: PRIO_DAY, end: PRIO_DAY }, c).rows[0] as Out;
+    };
+    const fitnessWinner = (priority: string[]): string | null => {
+      const f = buildFitness(db, { dbPath, truncatedAfterMinutes: 60, now: NOW, sourcePriority: priority });
+      return f.cards.find((c) => c.key === "steps")?.series.find((p) => p.day === PRIO_DAY)?.source ?? null;
+    };
+    try {
+      const prio = run({ sourcePriority: ["com.example.low"] });
+      assert.deepEqual(
+        { mcp: prio.source, fitness: fitnessWinner(["com.example.low"]) },
+        { mcp: LOW, fitness: LOW },
+      );
+      assert.deepEqual(prio.alternatives.map((a: Out) => a.source), [HIGH]);
+      const plain = run({});
+      assert.deepEqual({ mcp: plain.source, fitness: fitnessWinner([]) }, { mcp: HIGH, fitness: HIGH });
+      assert.deepEqual(plain.alternatives.map((a: Out) => a.source), [LOW]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("S1.2 the spawned server honours VITALS_SOURCE_PRIORITY, and without it the larger total wins", async () => {
+    const dbPath = seedTwoSources("prio-stdio.db");
+    const withPrio = await runServer(["--db", dbPath], [stepsCall], "src/mcp-stdio.ts", envWith({ VITALS_SOURCE_PRIORITY: "com.example.low" }));
+    const without = await runServer(["--db", dbPath], [stepsCall], "src/mcp-stdio.ts", envWith({}, ["VITALS_SOURCE_PRIORITY", "VITALS_SOURCE_NAMES"]));
+    assert.equal(withPrio.code, 0, withPrio.stderr);
+    assert.equal(without.code, 0, without.stderr);
+    assert.deepEqual([dayRow(withPrio).source, dayRow(without).source], [LOW, HIGH]);
+  });
+
+  it("S3 names alone change nothing in the output", async () => {
+    const dbPath = seedTwoSources("names.db");
+    const bare = await runServer(["--db", dbPath], [stepsCall], "src/mcp-stdio.ts", envWith({}, ["VITALS_SOURCE_PRIORITY", "VITALS_SOURCE_NAMES"]));
+    const named = await runServer(
+      ["--db", dbPath],
+      [stepsCall],
+      "src/mcp-stdio.ts",
+      envWith({ VITALS_SOURCE_NAMES: "com.example.low=Low Device" }, ["VITALS_SOURCE_PRIORITY"]),
+    );
+    assert.equal(bare.code, 0, bare.stderr);
+    assert.equal(named.code, 0, named.stderr);
+    assert.deepEqual(replies(named).get(1)?.result, replies(bare).get(1)?.result);
+    assert.equal(named.stdout, bare.stdout);
+  });
+
+  it("S2 an unrelated malformed setting does not stop the server", async () => {
+    const dbPath = seedTwoSources("abc.db");
+    const run = await runServer(["--db", dbPath], [stepsCall], "src/mcp-stdio.ts", envWith({ VITALS_READ_PORT: "abc" }));
+    assert.equal(run.code, 0, run.stderr);
+    const got = replies(run).get(1);
+    assert.ok(got?.result !== undefined && got.error === undefined, run.stdout);
+    assert.notEqual(got.result.isError, true);
+  });
+
+  it("S2 malformed source settings are ignored, never thrown", () => {
+    const got = sourceSettings({ VITALS_SOURCE_PRIORITY: "=x,,junk", VITALS_SOURCE_NAMES: "=x,,junk,a=b" });
+    assert.deepEqual(got, { sourcePriority: ["=x", "junk"], sourceNames: { a: "b" } });
+    assert.deepEqual(sourceSettings({}), { sourcePriority: [], sourceNames: {} });
+  });
+});
+
+describe("NB-989 demo entry by real path (S6)", () => {
+  it("scripts/demo.ts runs when invoked through a symlinked path, and seeds a store", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "vitals-demo-link-"));
+    const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), "vitals-demo-tmp-"));
+    try {
+      const link = path.join(root, "repo-link");
+      fs.symlinkSync(REPO, link);
+      const run = await new Promise<Run>((resolve) => {
+        const child = spawn(
+          process.execPath,
+          ["--import", "tsx", path.join(link, "scripts", "demo.ts"), "--no-serve"],
+          { cwd: REPO, env: { ...process.env, TMPDIR: tmpdir }, stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+        child.stdout.on("data", (b: Buffer) => (stdout += b.toString("utf8")));
+        child.stderr.on("data", (b: Buffer) => (stderr += b.toString("utf8")));
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          resolve({ code, stdout, stderr });
+        });
+      });
+      const store = path.join(tmpdir, "vitals-demo", "demo.db");
+      const exists = fs.existsSync(store);
+      let rows = 0;
+      if (exists) {
+        const db = new Database(store, { readonly: true });
+        rows = db.prepare("SELECT COUNT(*) FROM samples").pluck().get() as number;
+        db.close();
+      }
+      assert.equal(run.code, 0, run.stderr);
+      assert.equal(exists, true, "the demo store was written to the temp dir");
+      assert.ok(rows > 0, `rows: ${rows}`);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(tmpdir, { recursive: true, force: true });
+    }
   });
 });
