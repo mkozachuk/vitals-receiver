@@ -1,7 +1,7 @@
 <!--
 Vendored copy of the healthd payload contract, schemaVersion 1.
 
-Source: docs/payload.md in the healthd iOS app (not yet public), as of healthd
+Source: docs/payload.md in the healthd iOS app (source repo private), as of healthd
 commit 7d213eb. This is the contract vitals implements, and the pinned blocks
 below are what tests/fixtures.test.ts checks tests/fixtures/*.json against,
 byte for byte -- so the suite runs on a clean clone with nothing beside it.

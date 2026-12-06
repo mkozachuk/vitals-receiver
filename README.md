@@ -8,7 +8,7 @@ week, metric cards — plus an ops page that says whether the pipe is alive.
 **What it needs.** Node 22 (`better-sqlite3` is built against its ABI). The
 always-on service is a macOS LaunchAgent or, on Linux, a systemd user unit
 (see [Linux (systemd)](#linux-systemd)); the suite runs on both.
-The sender is the healthd iOS app (not yet public) — or anything that speaks
+The sender is the [healthd iOS app](https://apps.apple.com/app/apple-store/id6820677924?pt=129585281&ct=gh-readme&mt=8) — or anything that speaks
 the contract vendored in [`docs/payload.md`](docs/payload.md).
 
 **Try it with no phone.** Synthetic data, a throwaway store, Ctrl-C to stop:
