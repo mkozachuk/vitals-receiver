@@ -130,7 +130,9 @@ test("skill: ports, header and token path match the macOS config defaults", () =
 
   const home = os.homedir();
   assert.ok(cfg.tokenFile.startsWith(home + path.sep), "default token file is not under the home directory");
-  const tail = cfg.tokenFile.slice(home.length);
+  // The config joins with the host separator; SKILL.md is macOS text with "/". Compare in "/" form so
+  // the check is the same on Windows CI (tail "\Library\...") and still reads the config default.
+  const tail = cfg.tokenFile.slice(home.length).split(path.sep).join("/");
   const paths = [...SKILL.matchAll(/(?:~|\$HOME)(\/Library\/[^`"\n]*)/g)].map((m) => m[1]);
   assert.ok(paths.length > 0, "SKILL.md names no token path");
   for (const p of paths) assert.equal(p, tail);
