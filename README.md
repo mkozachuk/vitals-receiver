@@ -15,6 +15,9 @@ the contract vendored in [`docs/payload.md`](docs/payload.md).
 
     npm ci && npm run demo    # then open http://127.0.0.1:4790/
 
+**Let an agent set it up.** [`skills/healthd-dashboard/`](skills/healthd-dashboard/SKILL.md) is an agent skill
+that walks an AI agent through this setup on a Mac. `skills/` is MIT-0, the rest MIT.
+
 ---
 
 The rest of this document is written to the same standard as the payload
