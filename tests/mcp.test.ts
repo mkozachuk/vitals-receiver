@@ -830,7 +830,12 @@ describe("NB-989 demo entry by real path (S6)", () => {
         const child = spawn(
           process.execPath,
           ["--import", "tsx", path.join(link, "scripts", "demo.ts"), "--no-serve"],
-          { cwd: REPO, env: { ...process.env, TMPDIR: tmpdir }, stdio: ["ignore", "pipe", "pipe"] },
+          {
+            cwd: REPO,
+            // on win32 os.tmpdir() reads TEMP/TMP, not TMPDIR
+            env: { ...process.env, TMPDIR: tmpdir, TEMP: tmpdir, TMP: tmpdir },
+            stdio: ["ignore", "pipe", "pipe"],
+          },
         );
         let stdout = "";
         let stderr = "";
@@ -850,9 +855,10 @@ describe("NB-989 demo entry by real path (S6)", () => {
         rows = db.prepare("SELECT COUNT(*) FROM samples").pluck().get() as number;
         db.close();
       }
-      assert.equal(run.code, 0, run.stderr);
-      assert.equal(exists, true, "the demo store was written to the temp dir");
-      assert.ok(rows > 0, `rows: ${rows}`);
+      const out = `code=${run.code}\nstdout:\n${run.stdout}\nstderr:\n${run.stderr}`;
+      assert.equal(run.code, 0, out);
+      assert.equal(exists, true, `the demo store was written to the temp dir (${store})\n${out}`);
+      assert.ok(rows > 0, `rows: ${rows}\n${out}`);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(tmpdir, { recursive: true, force: true });
