@@ -553,6 +553,10 @@ npm run service:install     # restricts the ACLs, registers + starts the task, t
 npm run service:verify      # (a) task running (b) ingest port listening (c) GET /healthz (d) credential ACL
 ```
 
+If PowerShell says that running scripts is disabled on this system, it has
+blocked `npm.ps1` (the default on Windows 10 and 11). Type `npm.cmd` instead of
+`npm`; no setting has to change.
+
 Then, in an **administrator** PowerShell, open the ingest port to the private
 network only:
 
