@@ -20,7 +20,8 @@ the contract vendored in [`docs/payload.md`](docs/payload.md).
 
 **Let an agent set it up.** Paste the prompt from
 https://healthd.app/self-host-prompt.txt into a coding agent: it covers macOS,
-Linux, Windows and a VPS with https. For a Mac there is also an agent skill,
+Linux, Windows and a VPS with https. There is also an
+agent skill for macOS, Linux and Windows on the home network,
 [`skills/healthd-dashboard/`](skills/healthd-dashboard/SKILL.md). `skills/` is
 MIT-0, the rest MIT.
 
