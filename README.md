@@ -5,9 +5,12 @@ POSTs batches of HealthKit samples to a port on your LAN; vitals stores them in
 SQLite outside the repo and serves a loopback dashboard — activity rings, the
 week, metric cards — plus an ops page that says whether the pipe is alive.
 
-**What it needs.** Node 22 (`better-sqlite3` is built against its ABI). The
-always-on service is a macOS LaunchAgent or, on Linux, a systemd user unit
-(see [Linux (systemd)](#linux-systemd)); the suite runs on both.
+**What it needs.** Node 22 (`better-sqlite3` is built against its ABI).
+The always-on service is a systemd user unit on Linux (see [Linux
+(systemd)](#linux-systemd)) or a per-user scheduled task on Windows (see
+[Windows](#windows)); CI installs and verifies both. On macOS it is a
+LaunchAgent that needs launchagent-kit (`lak`), which is not published yet;
+without it, the receiver runs in a terminal window.
 The sender is the [healthd iOS app](https://apps.apple.com/app/apple-store/id6820677924?pt=129585281&ct=gh-readme&mt=8) — or anything that speaks
 the contract vendored in [`docs/payload.md`](docs/payload.md).
 
@@ -15,8 +18,11 @@ the contract vendored in [`docs/payload.md`](docs/payload.md).
 
     npm ci && npm run demo    # then open http://127.0.0.1:4790/
 
-**Let an agent set it up.** [`skills/healthd-dashboard/`](skills/healthd-dashboard/SKILL.md) is an agent skill
-that walks an AI agent through this setup on a Mac. `skills/` is MIT-0, the rest MIT.
+**Let an agent set it up.** Paste the prompt from
+https://healthd.app/self-host-prompt.txt into a coding agent: it covers macOS,
+Linux, Windows and a VPS with https. For a Mac there is also an agent skill,
+[`skills/healthd-dashboard/`](skills/healthd-dashboard/SKILL.md). `skills/` is
+MIT-0, the rest MIT.
 
 ---
 
@@ -506,7 +512,9 @@ deliveries`, then `service:uninstall`, under real systemd on `ubuntu-latest`.
 
 ### Windows
 
-**Untested on real Windows until the CI job `windows-service` is green.**
+**Tested in CI on GitHub's hosted Windows machine (`windows-service`): the job
+installs the service, verifies it and makes one test delivery. Not yet run on a
+home PC.**
 
 On Windows the same `npm run service:*`, `restart` and `service:logs` commands
 drive a **per-user scheduled task** that starts at logon. `package.json` runs
