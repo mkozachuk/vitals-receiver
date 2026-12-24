@@ -16,6 +16,7 @@ import { LOOPBACK, renderUnit, type UnitVars } from "../scripts/linux/unit.js";
  * that record their argv, node is a recording wrapper around the real one, and
  * the daemon is played by two tiny listeners on 127.0.0.1 in this process.
  * HOME and every XDG directory are temp dirs; nothing reads the owner's.
+ * The scripts run from a copy of the checkout, so its .env is never read.
  *
  * The scripts run through ASYNC execFile: they curl the listeners served by
  * this very process, which a spawnSync would block.
@@ -195,9 +196,32 @@ esac
 exit 0
 `;
 
-function box(): Box {
+/** A fresh temp directory, removed by the `after` hook. */
+function tempRoot(): string {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vitals-linux-")));
   roots.push(root);
+  return root;
+}
+
+/**
+ * The scripts read `<checkout>/.env`, which wins over the environment, and
+ * `--purge` deletes the store it names; so the tests run a copy that has no
+ * .env, never the checkout itself.
+ */
+function checkoutCopy(dir: string): string {
+  fs.mkdirSync(dir);
+  fs.cpSync(path.join(REPO, "scripts"), path.join(dir, "scripts"), { recursive: true });
+  fs.cpSync(path.join(REPO, "src"), path.join(dir, "src"), { recursive: true });
+  fs.copyFileSync(path.join(REPO, "package.json"), path.join(dir, "package.json"));
+  fs.symlinkSync(path.join(REPO, "node_modules"), path.join(dir, "node_modules"));
+  return dir;
+}
+// Not on Windows: every test that runs these scripts is skipped there, and
+// making a link can need rights.
+const CHECKOUT = process.platform === "win32" ? REPO : checkoutCopy(path.join(tempRoot(), "repo"));
+
+function box(): Box {
+  const root = tempRoot();
   const home = path.join(root, "home");
   const bin = path.join(root, "bin");
   const stub = path.join(root, "stub");
@@ -292,9 +316,9 @@ function sh(b: Box, script: string, args: string[] = [], env: NodeJS.ProcessEnv 
     );
   });
 }
-const INSTALL = path.join(LINUX, "service-install.sh");
-const VERIFY = path.join(LINUX, "verify-service.sh");
-const UNINSTALL = path.join(LINUX, "service-uninstall.sh");
+const INSTALL = path.join(CHECKOUT, "scripts", "linux", "service-install.sh");
+const VERIFY = path.join(CHECKOUT, "scripts", "linux", "verify-service.sh");
+const UNINSTALL = path.join(CHECKOUT, "scripts", "linux", "service-uninstall.sh");
 const ports = (p: { read: number; ingest: number }) => ({ VITALS_READ_PORT: String(p.read), VITALS_INGEST_PORT: String(p.ingest) });
 
 describe("linux scripts: install -> install -> verify -> uninstall -> uninstall --purge", () => {
@@ -306,7 +330,7 @@ describe("linux scripts: install -> install -> verify -> uninstall -> uninstall 
     const first = await sh(b, INSTALL, [], ports(p));
     assert.equal(first.code, 0, first.out);
     const unit = fs.readFileSync(b.unitFile, "utf8");
-    assert.match(unit, new RegExp(`^ExecStart=\\S+ --import ${REPO}/node_modules/tsx/dist/loader\\.mjs ${REPO}/src/server\\.ts$`, "m"));
+    assert.match(unit, new RegExp(`^ExecStart=\\S+ --import ${CHECKOUT}/node_modules/tsx/dist/loader\\.mjs ${CHECKOUT}/src/server\\.ts$`, "m"));
     assert.match(unit, /^Environment=VITALS_READ_HOST=127\.0\.0\.1$/m);
     assert.ok(unit.includes(`Environment=VITALS_DB=${b.db}\n`), unit);
     assert.ok(unit.includes(`Environment=VITALS_TOKEN_FILE=${b.token}\n`), unit);
@@ -381,13 +405,7 @@ describe("linux scripts: install -> install -> verify -> uninstall -> uninstall 
   it("install refuses a .env that moves the read listener off loopback", { skip: process.platform === "win32" && "bash scripts/linux/*.sh and service.sh: POSIX shell, stubs and file modes" }, async () => {
     const b = box();
     mintFake(b);
-    // The scripts read <checkout>/.env; run a copy of scripts/ beside a symlinked node_modules.
-    const repo = path.join(b.root, "repo");
-    fs.mkdirSync(repo);
-    fs.cpSync(path.join(REPO, "scripts"), path.join(repo, "scripts"), { recursive: true });
-    fs.cpSync(path.join(REPO, "src"), path.join(repo, "src"), { recursive: true });
-    fs.copyFileSync(path.join(REPO, "package.json"), path.join(repo, "package.json"));
-    fs.symlinkSync(path.join(REPO, "node_modules"), path.join(repo, "node_modules"));
+    const repo = checkoutCopy(path.join(b.root, "repo"));
     fs.writeFileSync(path.join(repo, ".env"), "VITALS_READ_HOST=0.0.0.0\n");
     const r = await sh(b, path.join(repo, "scripts", "linux", "service-install.sh"));
     assert.notEqual(r.code, 0);
@@ -449,7 +467,7 @@ describe("linux verify: each failing check is named", () => {
 // --- dispatch (D4) ------------------------------------------------------------------
 
 describe("scripts/service.sh dispatches on uname -s", () => {
-  const SERVICE = path.join(REPO, "scripts", "service.sh");
+  const SERVICE = path.join(CHECKOUT, "scripts", "service.sh");
 
   it("Linux: restart and logs go to systemctl / journalctl --user", { skip: process.platform === "win32" && "bash scripts/linux/*.sh and service.sh: POSIX shell, stubs and file modes" }, async () => {
     const b = box();
