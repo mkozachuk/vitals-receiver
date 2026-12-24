@@ -77,8 +77,20 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
   // Take the body verbatim, whatever the Content-Type claims. We parse JSON
   // ourselves so that a parse failure can be quarantined instead of becoming
   // a 400 that destroys the batch.
+  //
+  // The "*" parser alone does not do that: fastify checks the header's syntax
+  // before it picks a parser, and refuses a malformed value with the body
+  // unread. So every request, not only a malformed one, is shown to fastify as
+  // text/plain, and there is no second opinion here on what "malformed" means.
+  // Assigning `req.headers` overlays the sender's headers and leaves
+  // `req.raw.headers` as received; `context` reads those, so quarantine keeps
+  // the Content-Type the sender wrote.
   app.removeAllContentTypeParsers();
   app.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => done(null, body));
+  app.addHook("onRequest", (req, _reply, done) => {
+    req.headers = { "content-type": "text/plain" };
+    done();
+  });
 
   app.addHook("onSend", async (_req, reply) => {
     void reply.header("x-content-type-options", "nosniff");
@@ -171,7 +183,7 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
       path: req.url,
       bytes: Buffer.byteLength(raw, "utf8"),
       raw,
-      headers: req.headers as Record<string, unknown>,
+      headers: req.raw.headers,
     };
   };
 

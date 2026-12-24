@@ -6,6 +6,7 @@ import {
   fixtureBytes,
   harness,
   one,
+  pinnedClock,
   quantitySample,
   rows,
   TOKEN,
@@ -599,6 +600,96 @@ describe("the ingest listener's edges", () => {
     assert.ok(h.logLines[2]?.includes("401 unauthorised"));
     assert.ok(!h.logLines.join("\n").includes(TOKEN));
     assert.ok(!h.logLines.join("\n").includes(WRONG_TOKEN));
+  });
+});
+
+describe("a malformed Content-Type changes nothing", () => {
+  // A sample of the ways a value can be malformed: no slash, empty, half a
+  // parameter, an open quote, a missing half, a list, a byte outside ASCII.
+  const MALFORMED = [
+    "garbage",
+    "",
+    "application/json; charset",
+    'application/json; charset="utf-8',
+    "application/",
+    "application/json, text/plain",
+    "application/js\u00f6n",
+  ];
+  const storedHeaders = (db: Harness["db"]): Record<string, unknown>[] =>
+    rows<{ headers: string }>(db, "SELECT headers FROM quarantine ORDER BY id").map(
+      (q) => JSON.parse(q.headers) as Record<string, unknown>,
+    );
+
+  it("stores a valid export", async () => {
+    for (const [i, contentType] of MALFORMED.entries()) {
+      const sample = quantitySample({ uuid: `ACACACAC-0000-4000-8000-00000000000${i}`, id: String(i).repeat(64) });
+      const res = await h.post(envelope({ batchSequence: i + 1, samples: [sample] }), {
+        headers: { "content-type": contentType },
+      });
+      assert.equal(res.statusCode, 200, `Content-Type ${JSON.stringify(contentType)}`);
+      assert.deepEqual(res.json, { ok: true, stored: 1, duplicates: 0, quarantined: 0 });
+    }
+    assert.equal(count(h.db, "samples"), MALFORMED.length);
+    assert.equal(count(h.db, "quarantine"), 0);
+  });
+
+  it("quarantines an unparseable body verbatim, with the header as it was sent", async () => {
+    const sent = [...MALFORMED, "Text/CSV; Charset=UTF-8"];
+    const body = '{"schemaVersion":1,"note":"\u00e9",';
+    for (const contentType of sent) {
+      const res = await h.post(body, { headers: { "content-type": contentType } });
+      assert.equal(res.statusCode, 200, `Content-Type ${JSON.stringify(contentType)}`);
+      assert.deepEqual(res.json, { ok: true, stored: 0, quarantined: 1 });
+    }
+    const parked = rows<{ reason: string; body: string }>(h.db, "SELECT reason, body FROM quarantine ORDER BY id");
+    assert.deepEqual(parked, sent.map(() => ({ reason: "unparseable-json", body })));
+    const headers = storedHeaders(h.db);
+    assert.deepEqual(headers.map((q) => q["content-type"]), sent, "the evidence is the sender's value, not ours");
+    assert.ok(headers.every((q) => q["x-vitals-token"] === "[redacted]"));
+  });
+
+  it("keeps the header as it was sent beside a rejected sample", async () => {
+    const broken = { ...quantitySample(), unit: 42 };
+    const res = await h.post(envelope({ samples: [broken] }), { headers: { "content-type": "garbage" } });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(storedHeaders(h.db).map((q) => q["content-type"]), ["garbage"]);
+  });
+
+  it("answers 401 without a credential, stores nothing of the body, and counts the attempt", async () => {
+    const limited = harness(
+      { VITALS_RATE_AUTH_FAIL_MAX: "2" },
+      { now: pinnedClock(new Date("2026-09-19T12:00:00.000Z")) },
+    );
+    try {
+      const headers = { "content-type": "garbage" };
+      const body = envelope({ samples: [quantitySample()] });
+      assert.equal((await limited.post(body, { token: null, headers })).statusCode, 401);
+      assert.equal((await limited.post("not json", { token: WRONG_TOKEN, headers })).statusCode, 401);
+      assert.equal((await limited.post(body, { token: null, headers })).statusCode, 429, "the budget of two is spent");
+
+      assert.equal(count(limited.db, "samples"), 0);
+      assert.equal(count(limited.db, "quarantine"), 0);
+      const outcomes = rows<{ outcome: string }>(limited.db, "SELECT outcome FROM deliveries ORDER BY id");
+      assert.deepEqual(outcomes.map((d) => d.outcome), ["unauthorised", "unauthorised", "rate-limited"]);
+      assert.ok(!limited.logLines.join("\n").includes(WRONG_TOKEN));
+    } finally {
+      await limited.close();
+    }
+  });
+
+  it("answers 413 above the body cap, and 404 to a PUT", async () => {
+    const small = harness({ VITALS_MAX_BODY_BYTES: "200" });
+    try {
+      const headers = { "content-type": "garbage" };
+      const big = await small.post("x".repeat(201), { headers });
+      assert.equal(big.statusCode, 413);
+      const put = await small.ingest.inject({ method: "PUT", url: "/ingest", payload: "x", headers });
+      assert.equal(put.statusCode, 404);
+      const outcomes = rows<{ outcome: string }>(small.db, "SELECT outcome FROM deliveries ORDER BY id");
+      assert.deepEqual(outcomes.map((d) => d.outcome), ["oversize", "unroutable"]);
+    } finally {
+      await small.close();
+    }
   });
 });
 
