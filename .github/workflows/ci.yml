@@ -16,15 +16,32 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24, 26]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # A user's .env must not change what the tests do: moved ports, own store
+      # paths and a moved read host.
+      - name: the suite again, with a .env in the checkout
+        run: |
+          dir=$(mktemp -d)
+          printf '%s\n' \
+            VITALS_READ_PORT=5780 \
+            VITALS_INGEST_PORT=5781 \
+            VITALS_READ_HOST=0.0.0.0 \
+            "VITALS_STATE_DIR=$dir" \
+            "VITALS_DB=$dir/vitals.db" \
+            "VITALS_TOKEN_FILE=$dir/token" > .env
+          npm test
 
   # NB-775: the per-user scheduled task on a real Windows host, end to end, with
   # the README's "Windows" commands in the same order. The unit tests check the

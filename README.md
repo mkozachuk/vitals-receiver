@@ -5,7 +5,9 @@ POSTs batches of HealthKit samples to a port on your LAN; vitals stores them in
 SQLite outside the repo and serves a loopback dashboard — activity rings, the
 week, metric cards — plus an ops page that says whether the pipe is alive.
 
-**What it needs.** Node 22 (`better-sqlite3` is built against its ABI).
+**What it needs.** Node 22, 24 or 26. `npm ci` installs the `better-sqlite3`
+module for the Node that runs it, so after switching to another major version,
+run `npm ci` again.
 The always-on service is a systemd user unit on Linux (see [Linux
 (systemd)](#linux-systemd)) or a per-user scheduled task on Windows (see
 [Windows](#windows)); CI installs and verifies both. On macOS it is a
@@ -271,15 +273,16 @@ yourself — see [Running it in the foreground](#running-it-in-the-foreground)
 `KeepAlive`, and `npm run restart` / `POST /api/restart` assume the LaunchAgent.
 
 `service:install` is idempotent and refuses to install something broken: it picks
-node >= 22 deliberately (`better-sqlite3` is compiled against that ABI) and
-**proves the choice by loading the native module with the exact binary it is about
-to write into the plist**, and refuses to continue without a credential file. A
-reinstall then **renders and lints the new plist before stopping the running
-job** (`lak render` into a temp file, `lak lint`): a template that will not
-render leaves the working service running. Only then does it unload the existing
-job (`lak uninstall`) before sweeping the ports (the other order hands the port
-straight back to the copy `KeepAlive` respawns), load the new plist
-(`lak install`; `RunAtLoad` starts it), and end by running the verifier.
+node >= 22 deliberately (`better-sqlite3` loads only under the major version it
+was installed with) and **proves the choice by loading the native module with
+the exact binary it is about to write into the plist**, and refuses to continue
+without a credential file. A reinstall then **renders and lints the new plist
+before stopping the running job** (`lak render` into a temp file, `lak lint`): a
+template that will not render leaves the working service running. Only then does
+it unload the existing job (`lak uninstall`) before sweeping the ports (the
+other order hands the port straight back to the copy `KeepAlive` respawns), load
+the new plist (`lak install`; `RunAtLoad` starts it), and end by running the
+verifier.
 
 Run it from a normal login shell; some sandboxes and agent runtimes refuse to
 register a persistent job from inside their own process, and that guard is
@@ -398,8 +401,8 @@ reports the commit you pulled. No `launchctl`, no plist.
 C=<checkout>                                             # the directory the LaunchAgent runs from
 before=$(git -C "$C" rev-parse HEAD)
 git -C "$C" pull --ff-only
-# Dependencies only when package-lock.json changed, with the daemon's node 22 on
-# PATH (better-sqlite3 is a native module built for that node):
+# Dependencies only when package-lock.json changed. Put the daemon's own node on
+# PATH first: Node 22, 24 or 26 (better-sqlite3 is a native module built for that node):
 git -C "$C" diff --quiet "$before" HEAD -- package-lock.json || (cd "$C" && npm ci)
 
 curl -sS -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:4780/api/restart
@@ -443,7 +446,7 @@ needs root it stops and prints the exact `sudo loginctl enable-linger <user>`
 line to run once. A system unit (`User=vitals`, `StateDirectory=/var/lib/vitals`)
 is not provided. Alpine/OpenRC hosts have no systemd and are not covered.
 
-Worked example, from a fresh checkout to the first delivery (node 22 on `PATH`):
+Worked example, from a fresh checkout to the first delivery (Node 22, 24 or 26 on `PATH`):
 
 ```bash
 git clone <this repository's URL> vitals-receiver && cd vitals-receiver
@@ -545,13 +548,11 @@ not built here.
 Worked example, from a fresh checkout to the first delivery, in PowerShell:
 
 ```powershell
-# Node 22 from https://nodejs.org/en/download (better-sqlite3 is built against its ABI)
+# Node 22, 24 or 26 from https://nodejs.org/en/download
 git clone <this repository's URL> vitals-receiver
 cd vitals-receiver
 npm ci
 npm run token:mint          # writes %LOCALAPPDATA%\vitals\token
-npm run service:install     # restricts the ACLs, registers + starts the task, then verifies
-npm run service:verify      # (a) task running (b) ingest port listening (c) GET /healthz (d) credential ACL
 ```
 
 If PowerShell says that running scripts is disabled on this system, it has
@@ -563,6 +564,17 @@ network only:
 
 ```powershell
 New-NetFirewallRule -DisplayName "vitals ingest" -Direction Inbound -Protocol TCP -LocalPort 4781 -Action Allow -Profile Private
+```
+
+Do this before the receiver starts for the first time. When it starts first,
+Windows can show a firewall prompt; if you cancel it, Windows keeps a
+block rule, and that beats the allow rule.
+
+Then, back in the normal PowerShell, install and check the service:
+
+```powershell
+npm run service:install     # restricts the ACLs, registers + starts the task, then verifies
+npm run service:verify      # (a) task running (b) ingest port listening (c) GET /healthz (d) credential ACL
 ```
 
 Nothing opens the read port 4780: it has no authentication of its own, and
@@ -628,7 +640,7 @@ on an allow-list), `run.ps1`'s restart policy through its mirror
 ### Running it in the foreground
 
 ```bash
-export PATH=/opt/homebrew/opt/node@22/bin:$PATH   # node 22 is required
+export PATH=/opt/homebrew/opt/node@22/bin:$PATH   # Node 22, 24 or 26 is required
 npm start        # or: npm run dev   (watch mode)
 npm test
 npm run typecheck
@@ -746,11 +758,11 @@ output. Run it hourly; pass `-s` so npm's own banner does not count as output:
 
 ```bash
 # crontab -e
-0 * * * * cd /path/to/vitals && PATH=/path/to/node22/bin:$PATH npm run -s silence:check | /path/to/your-notifier
+0 * * * * cd /path/to/vitals && PATH=/path/to/node/bin:$PATH npm run -s silence:check | /path/to/your-notifier
 ```
 
 or a launchd agent with `StartCalendarInterval` (`Minute` = 0) whose
-`ProgramArguments` are `/path/to/node22/bin/npm run -s silence:check`, with
+`ProgramArguments` are `/path/to/node/bin/npm run -s silence:check`, with
 `WorkingDirectory` set to the checkout and stdout piped to whatever delivers it.
 
 **The exit code is always 0**, even when the receiver is down. Every outcome is a
@@ -1016,10 +1028,11 @@ claude mcp add --transport stdio vitals -- \
 }
 ```
 
-Node 22 has to be the `node` on the PATH the client spawns with (tsx starts
-through `env node`, and `better-sqlite3` is built for 22's ABI). Launching
-through npm works only silenced, `npm run -s mcp -- --db <path>`: without `-s`
-npm prints its banner onto stdout and the client reads it as a broken message.
+The `node` on the PATH the client spawns with has to be Node 22, 24 or 26, and
+the same major version that ran `npm ci` (tsx starts through `env node`, and
+`better-sqlite3` does not load under another one). Launching through npm works
+only silenced, `npm run -s mcp -- --db <path>`: without `-s` npm prints its
+banner onto stdout and the client reads it as a broken message.
 
 A read-only open of a WAL store still creates `<db>-shm` and `<db>-wal` beside
 the database, so the MCP client's user needs write permission on the store's
@@ -1179,13 +1192,14 @@ docs/payload.md    the healthd payload contract, schemaVersion 1, vendored
 tests/fixtures/    healthd's pinned probe bytes and its worked example, verbatim
 ```
 
-Tests are `node --test` over `tsx`; they need node 22 on PATH. The golden
-fixtures are the two payloads pinned in the vendored `docs/payload.md` and are
-checked against it byte for byte on every run. To check them against a newer
-healthd contract, set `VITALS_HEALTHD_PAYLOAD_DOC` to that copy — if healthd
-changes its wire format, those fail first and on purpose.
+Tests are `node --test` over `tsx`; they need Node 22, 24 or 26 on PATH and
+ignore the checkout's `.env`. The golden fixtures are the two payloads pinned in
+the vendored `docs/payload.md` and are checked against it byte for byte on every
+run. To check them against a newer healthd contract, set
+`VITALS_HEALTHD_PAYLOAD_DOC` to that copy — if healthd changes its wire format,
+those fail first and on purpose.
 
-Stack: Node 22, TypeScript strict, ESM, Fastify 5, `better-sqlite3`, `zod`.
-Single-user, single-device, and not meant to be any of the other things.
+Stack: Node 22, 24 or 26; TypeScript strict, ESM, Fastify 5, `better-sqlite3`,
+`zod`. Single-user, single-device, and not meant to be any of the other things.
 
 MIT licensed — see [`LICENSE`](LICENSE).
