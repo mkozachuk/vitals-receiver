@@ -116,6 +116,8 @@ CREATE INDEX IF NOT EXISTS deliveries_outcome     ON deliveries(outcome, receive
 
 -- Bytes we could not turn into samples, kept verbatim. Answering 400 to an
 -- unrecognised shape would be a principled way to throw health data away.
+-- body is text when the bytes are valid UTF-8 and a BLOB when they are not; a
+-- TEXT column takes both. Reason 'bad-sample' holds re-encoded JSON instead.
 CREATE TABLE IF NOT EXISTS quarantine (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   received_at TEXT NOT NULL,

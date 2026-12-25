@@ -21,7 +21,8 @@ import type { Store } from "./store.js";
  *   2. No route here loads the credential. The token source is not even a
  *      dependency of this server -- it cannot leak what it never holds.
  *   3. /healthz keeps its exact shape: the Synapse tile is built on it.
- *      (One additive key, `sha`, which the tile's parse does not read.)
+ *      (Two additive keys, `sha` and `errors24h`, which the tile's parse
+ *      does not read.)
  */
 
 export interface ReadDeps {
@@ -89,8 +90,9 @@ export function buildReadServer(deps: ReadDeps): FastifyInstance {
   // Unchanged from slice 2, deliberately: the tile in slice 4 is built on
   // this shape. It is also the one read route that writes -- the probe row
   // is how dbWritable is proved. The dashboard does not go through it.
-  // One additive key: `sha`, the running commit, so a deploy
-  // can poll until it equals the pulled HEAD. The tile's parse ignores it.
+  // Two additive keys: `sha`, the running commit, so a deploy can poll until
+  // it equals the pulled HEAD, and `errors24h`, the requests logged as 500.
+  // The tile's parse ignores both.
   const sha = deps.sha ?? null;
   app.get("/healthz", async (_req, reply) => {
     const health = store.health(now());

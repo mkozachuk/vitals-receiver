@@ -46,7 +46,7 @@ interface RequestContext {
   method: string;
   path: string;
   bytes: number;
-  raw: string;
+  raw: Buffer;
   headers: Record<string, unknown>;
 }
 
@@ -74,9 +74,10 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
     trustProxy: trustProxyFn(config.trustProxy),
   });
 
-  // Take the body verbatim, whatever the Content-Type claims. We parse JSON
-  // ourselves so that a parse failure can be quarantined instead of becoming
-  // a 400 that destroys the batch.
+  // Take the body verbatim, whatever the Content-Type claims, and as bytes:
+  // read as a string, everything that is not valid UTF-8 would be replaced
+  // before we saw it. We parse JSON ourselves so that a parse failure can be
+  // quarantined instead of becoming a 400 that destroys the batch.
   //
   // The "*" parser alone does not do that: fastify checks the header's syntax
   // before it picks a parser, and refuses a malformed value with the body
@@ -86,7 +87,7 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
   // `req.raw.headers` as received; `context` reads those, so quarantine keeps
   // the Content-Type the sender wrote.
   app.removeAllContentTypeParsers();
-  app.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => done(null, body));
+  app.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
   app.addHook("onRequest", (req, _reply, done) => {
     req.headers = { "content-type": "text/plain" };
     done();
@@ -175,38 +176,42 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
   });
 
   const context = (req: FastifyRequest): RequestContext => {
-    const raw = typeof req.body === "string" ? req.body : "";
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     return {
       receivedAt: arrival(req).toISOString(),
       remoteAddr: req.ip ?? null,
       method: req.method,
       path: req.url,
-      bytes: Buffer.byteLength(raw, "utf8"),
+      bytes: raw.length,
       raw,
       headers: req.raw.headers,
     };
   };
 
+  // Both rows or neither: a delivery row that says `200 quarantined` while the
+  // bytes were not kept would log an answer that was never given.
   const quarantine = (ctx: RequestContext, reason: string, detail: string | null): void => {
-    const deliveryId = store.recordDelivery({
-      receivedAt: ctx.receivedAt,
-      remoteAddr: ctx.remoteAddr,
-      method: ctx.method,
-      path: ctx.path,
-      status: 200,
-      bytes: ctx.bytes,
-      outcome: "quarantined",
-      note: reason,
-    });
-    store.recordQuarantine({
-      receivedAt: ctx.receivedAt,
-      remoteAddr: ctx.remoteAddr,
-      reason,
-      detail,
-      headers: ctx.headers,
-      body: ctx.raw,
-      deliveryId,
-    });
+    store.db.transaction(() => {
+      const deliveryId = store.recordDelivery({
+        receivedAt: ctx.receivedAt,
+        remoteAddr: ctx.remoteAddr,
+        method: ctx.method,
+        path: ctx.path,
+        status: 200,
+        bytes: ctx.bytes,
+        outcome: "quarantined",
+        note: reason,
+      });
+      store.recordQuarantine({
+        receivedAt: ctx.receivedAt,
+        remoteAddr: ctx.remoteAddr,
+        reason,
+        detail,
+        headers: ctx.headers,
+        body: ctx.raw,
+        deliveryId,
+      });
+    })();
     log(`${ctx.receivedAt} 200 quarantined reason=${reason} bytes=${ctx.bytes} from=${ctx.remoteAddr ?? "?"}`);
   };
 
@@ -237,7 +242,7 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
     // 2. Bytes we cannot turn into JSON are still health data. Keep them.
     let parsed: unknown;
     try {
-      parsed = JSON.parse(ctx.raw);
+      parsed = JSON.parse(ctx.raw.toString("utf8"));
     } catch (err) {
       quarantine(ctx, "unparseable-json", err instanceof Error ? err.message : String(err));
       return reply.code(200).send({ ok: true, stored: 0, quarantined: 1 });
@@ -302,39 +307,42 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
 
     const result = store.storeBatch(envelope, valid, ctx.receivedAt, ctx.bytes, rejected.length);
 
-    if (rejected.length > 0) {
-      store.recordQuarantine({
-        receivedAt: ctx.receivedAt,
-        remoteAddr: ctx.remoteAddr,
-        reason: "bad-sample",
-        detail: rejected.map((r) => `[${r.index}] ${r.detail}`).join(" | "),
-        headers: ctx.headers,
-        body: JSON.stringify(rejected.map((r) => r.value)),
-      });
-    }
-
     const notes: string[] = [];
     if (ctx.path !== CANONICAL_PATH) notes.push(`non-canonical path ${ctx.path}`);
     if (result.drift !== null) notes.push(result.drift);
     if (result.duplicates > 0) notes.push(`${result.duplicates} duplicate sample(s)`);
 
-    store.recordDelivery({
-      receivedAt: ctx.receivedAt,
-      remoteAddr: ctx.remoteAddr,
-      method: ctx.method,
-      path: ctx.path,
-      status: 200,
-      bytes: ctx.bytes,
-      sampleCount: envelope.samples.length,
-      storedCount: result.stored,
-      duplicateCount: result.duplicates,
-      rejectedCount: rejected.length,
-      outcome: "export",
-      exportId: envelope.exportId,
-      batchSequence: envelope.batchSequence,
-      durationMs: elapsedMs(),
-      note: notes.length === 0 ? null : notes.join(" | "),
-    });
+    // Together again, so that a retry after a 500 cannot quarantine the same
+    // samples twice. The good samples above are already safe on their own.
+    store.db.transaction(() => {
+      if (rejected.length > 0) {
+        store.recordQuarantine({
+          receivedAt: ctx.receivedAt,
+          remoteAddr: ctx.remoteAddr,
+          reason: "bad-sample",
+          detail: rejected.map((r) => `[${r.index}] ${r.detail}`).join(" | "),
+          headers: ctx.headers,
+          body: Buffer.from(JSON.stringify(rejected.map((r) => r.value))),
+        });
+      }
+      store.recordDelivery({
+        receivedAt: ctx.receivedAt,
+        remoteAddr: ctx.remoteAddr,
+        method: ctx.method,
+        path: ctx.path,
+        status: 200,
+        bytes: ctx.bytes,
+        sampleCount: envelope.samples.length,
+        storedCount: result.stored,
+        duplicateCount: result.duplicates,
+        rejectedCount: rejected.length,
+        outcome: "export",
+        exportId: envelope.exportId,
+        batchSequence: envelope.batchSequence,
+        durationMs: elapsedMs(),
+        note: notes.length === 0 ? null : notes.join(" | "),
+      });
+    })();
     log(
       `${ctx.receivedAt} 200 export export=${envelope.exportId} seq=${envelope.batchSequence}` +
         ` final=${envelope.isFinalBatch} samples=${valid.length} stored=${result.stored}` +
@@ -380,7 +388,7 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
       path: ctx.path,
       status,
       bytes: Number(req.headers["content-length"] ?? ctx.bytes),
-      outcome: tooLarge ? "oversize" : "quarantined",
+      outcome: tooLarge ? "oversize" : "error",
       note: tooLarge ? `body over ${config.maxBodyBytes} bytes` : message,
     });
     log(`${ctx.receivedAt} ${status} ${tooLarge ? "oversize" : "error"} ${message}`);

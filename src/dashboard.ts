@@ -75,6 +75,8 @@ export interface PipeStrip {
   lastUnauthorisedAt: string | null;
   quarantined24h: number;
   quarantinedTotal: number;
+  /** Requests logged with status 500. */
+  errors24h: number;
   /** Counted by received_at -- arrival, not sample time. See the UI note. */
   samplesReceived24h: number;
   samplesReceived7d: number;
@@ -300,6 +302,11 @@ export function buildDashboard(db: Db, options: DashboardOptions): Dashboard {
       }),
     ),
     quarantinedTotal: numOf(scalar(`SELECT COUNT(*) AS v FROM quarantine`)),
+    errors24h: numOf(
+      scalar(`SELECT COUNT(*) AS v FROM deliveries WHERE outcome = 'error' AND received_at >= @since`, {
+        since: since24h,
+      }),
+    ),
     samplesReceived24h: numOf(scalar(`SELECT COUNT(*) AS v FROM samples WHERE received_at >= @since`, { since: since24h })),
     samplesReceived7d: numOf(scalar(`SELECT COUNT(*) AS v FROM samples WHERE received_at >= @since`, { since: since7d })),
     samplesTotal: numOf(scalar(`SELECT COUNT(*) AS v FROM samples`)),

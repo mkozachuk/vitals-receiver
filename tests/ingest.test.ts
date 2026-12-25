@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { gzipSync } from "node:zlib";
 import {
   count,
   envelope,
@@ -422,6 +427,151 @@ describe("quarantine: bytes we cannot use are still health data", () => {
     assert.equal(batch.stored_count, 2, "kept");
     assert.equal(h.store.health().samplesDropped, 1, "the gap is a number the dashboard can show");
   });
+});
+
+describe("quarantine keeps the exact bytes", () => {
+  const GZIP = gzipSync(envelope({ samples: [quantitySample()] }));
+  const NOT_UTF8: Record<string, Buffer> = {
+    gzip: GZIP,
+    "one broken byte": Buffer.from('{"note":"a\u00e9b"', "latin1"),
+    "a character cut in half": Buffer.from("\u00e9").subarray(0, 1),
+    "UTF-16 with a byte order mark": Buffer.from("\ufeffnot json", "utf16le"),
+  };
+  const UTF8: Record<string, Buffer> = {
+    "a byte order mark before a valid export": Buffer.from(`\ufeff${envelope({ samples: [quantitySample()] })}`),
+    "Cyrillic and an emoji": Buffer.from("\u043d\u0435 json \u{1fac0}"),
+    "a NUL inside": Buffer.from("abc\0def"),
+    "a replacement character that was really sent": Buffer.from("a\ufffdb"),
+    nothing: Buffer.alloc(0),
+  };
+
+  const send = (to: Harness, payload: Buffer | Readable, token: string | null = TOKEN) =>
+    to.ingest.inject({
+      method: "POST",
+      url: "/ingest",
+      payload,
+      headers: { "content-type": "application/json", ...(token === null ? {} : { [to.config.tokenHeader]: token }) },
+    });
+  /** The same bytes in pieces of three, so that characters are cut between them. */
+  const inPieces = (body: Buffer): Readable =>
+    Readable.from(Array.from({ length: Math.ceil(body.length / 3) }, (_, i) => body.subarray(i * 3, i * 3 + 3)));
+
+  const keeps = async (bodies: Record<string, Buffer>, type: "text" | "blob"): Promise<void> => {
+    for (const [name, body] of Object.entries(bodies)) {
+      for (const payload of [body, inPieces(body)]) {
+        const res = await send(h, payload);
+        assert.equal(res.statusCode, 200, name);
+        assert.deepEqual(res.json(), { ok: true, stored: 0, quarantined: 1 }, name);
+        const kept = one<{ body: Buffer; type: string; bytes: number; logged: number }>(
+          h.db,
+          `SELECT CAST(q.body AS BLOB) AS body, typeof(q.body) AS type, q.bytes, d.bytes AS logged
+           FROM quarantine q JOIN deliveries d ON d.id = q.delivery_id ORDER BY q.id DESC LIMIT 1`,
+        );
+        assert.deepEqual(kept, { body, type, bytes: body.length, logged: body.length }, name);
+      }
+    }
+  };
+
+  it("stores a body that is not valid UTF-8 as a BLOB, byte for byte", () => keeps(NOT_UTF8, "blob"));
+
+  it("stores a body that is valid UTF-8 as text, byte for byte", () => keeps(UTF8, "text"));
+
+  it("logs the size that was sent when it refuses the credential, and keeps nothing", async () => {
+    assert.equal((await send(h, GZIP, null)).statusCode, 401);
+    assert.equal(one<{ bytes: number }>(h.db, "SELECT bytes FROM deliveries").bytes, GZIP.length);
+    assert.equal(count(h.db, "quarantine"), 0);
+  });
+
+  it("still stores an export with a broken byte inside a string, and logs its true size", async () => {
+    const body = Buffer.from(envelope({ samples: [{ ...quantitySample(), note: "a\u00e9b" }] }), "latin1");
+    const res = await send(h, body);
+    assert.deepEqual(res.json(), { ok: true, stored: 1, duplicates: 0, quarantined: 0 });
+    const delivery = one<{ outcome: string; bytes: number }>(h.db, "SELECT outcome, bytes FROM deliveries");
+    assert.deepEqual(delivery, { outcome: "export", bytes: body.length });
+  });
+
+  it("adds a BLOB to a store that already holds a text body, and leaves that row alone", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vitals-bytes-"));
+    const env = { VITALS_DB: path.join(dir, "vitals.db") };
+    try {
+      const before = harness(env);
+      before.db.exec(`INSERT INTO quarantine (received_at, reason, headers, body, bytes)
+                      VALUES ('2026-09-19T10:00:00.000Z', 'unparseable-json', '{}', 'not json', 8)`);
+      const old = one(before.db, "SELECT * FROM quarantine");
+      await before.close();
+
+      const after = harness(env);
+      try {
+        assert.equal((await send(after, GZIP)).statusCode, 200);
+        assert.deepEqual(one(after.db, "SELECT * FROM quarantine WHERE id = 1"), old);
+        assert.deepEqual(one<{ body: unknown }>(after.db, "SELECT body FROM quarantine WHERE id = 2").body, GZIP);
+      } finally {
+        await after.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a request that fails is logged once, as an error", () => {
+  const goodSample = quantitySample({ uuid: "ABABABAB-0000-4000-8000-000000000001" });
+  const brokenSample = { ...quantitySample({ uuid: "ABABABAB-0000-4000-8000-000000000002" }), unit: 42 };
+  const mixed = envelope({ samples: [goodSample, brokenSample] });
+
+  /** Every insert into `table` throws while `run` runs. */
+  const failing = async <T>(on: Harness, table: string, run: () => Promise<T>): Promise<T> => {
+    // The 500 has to log its own delivery row, so only the 200 row fails.
+    const when = table === "deliveries" ? "WHEN new.status = 200" : "";
+    on.db.exec(`CREATE TRIGGER boom BEFORE INSERT ON ${table} ${when} BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+    try {
+      return await run();
+    } finally {
+      on.db.exec("DROP TRIGGER boom");
+    }
+  };
+
+  const cases: [name: string, table: string, body: string][] = [
+    ["storing the batch", "samples", envelope({ samples: [goodSample] })],
+    ["storing the quarantine row", "quarantine", "not json"],
+    ["storing the rejected samples of a batch", "quarantine", mixed],
+    ["logging the delivery", "deliveries", mixed],
+  ];
+  for (const [name, table, body] of cases) {
+    it(`when ${name} throws`, async () => {
+      const pinned = harness({}, { now: pinnedClock(new Date("2026-09-19T12:00:00.000Z")) });
+      try {
+        const read = async (url: string) => (await pinned.read.inject({ method: "GET", url })).json();
+        const counters = async (): Promise<Record<string, unknown>[]> =>
+          [await read("/healthz"), (await read("/api/summary")).strip].map((from) =>
+            Object.fromEntries(
+              ["errors24h", "quarantined24h", "quarantinedTotal", "lastDeliveryAt", "lastExportAt", "unauthorised24h"].map(
+                (key) => [key, from[key]],
+              ),
+            ),
+          );
+        // One delivery first, so that `lastDeliveryAt` has somewhere to move from.
+        await pinned.post(fixtureBytes("probe.json"));
+        const before = await counters();
+        assert.equal(before[0]?.errors24h, 0);
+
+        const res = await failing(pinned, table, () => pinned.post(body));
+        assert.equal(res.statusCode, 500);
+        assert.deepEqual(res.json, { ok: false, error: "internal error" });
+        assert.deepEqual(rows(pinned.db, "SELECT status, outcome, bytes, note FROM deliveries WHERE id > 1"), [
+          { status: 500, outcome: "error", bytes: Buffer.byteLength(body), note: "boom" },
+        ]);
+        assert.equal(count(pinned.db, "quarantine"), 0);
+        assert.deepEqual(await counters(), before.map((c) => ({ ...c, errors24h: 1 })));
+        assert.ok(!pinned.logLines.some((line) => line.includes("200 quarantined")), "no log line for an answer never given");
+
+        assert.equal((await pinned.post(body)).statusCode, 200, "the retry gets through");
+        assert.equal(count(pinned.db, "quarantine"), table === "samples" ? 0 : 1);
+      } finally {
+        await pinned.close();
+      }
+    });
+  }
 });
 
 describe("tolerating a contract that only ever grows", () => {

@@ -175,13 +175,13 @@ this table is for you, reading the delivery log, not for the phone.
 |---|---|---|---|
 | `200` | `{"ok":true,"probe":true}` | `connectivityTest: true` with no samples | Test connection worked. One delivery row, outcome `probe`, nothing stored. |
 | `200` | `{"ok":true,"stored":N,"duplicates":D,"quarantined":0}` | a valid batch | `stored` is newly inserted rows from this request. `duplicates` are valid samples already present by `uuid`, plus HeartRate samples already present by `content_id`. |
-| `200` | `{"ok":true,"stored":N,"duplicates":D,"quarantined":1}` | a valid batch carrying some malformed samples | The good new samples are stored, duplicates are counted, and malformed samples are kept verbatim in `quarantine` with the reason. One bad sample never costs the 999 good ones beside it. |
+| `200` | `{"ok":true,"stored":N,"duplicates":D,"quarantined":1}` | a valid batch carrying some malformed samples | The good new samples are stored, duplicates are counted, and malformed samples are kept in `quarantine` with the reason, as re-encoded JSON rather than the bytes that arrived. One bad sample never costs the 999 good ones beside it. |
 | `200` | `{"ok":true,"stored":0,"quarantined":1}` | body is not JSON, or `schemaVersion` is not 1, or the envelope does not match | The raw bytes are kept in `quarantine`, headers minus the credential, with a reason (`unparseable-json`, `unknown-schema-version`, `bad-envelope`). Deliberately not a 4xx: see The one rule. `quarantined24h` on `/healthz` is how you find out. |
 | `401` | `{"ok":false,"error":"unauthorised"}` | credential header missing or wrong | The only non-2xx the phone will realistically hit. Logged with the remote address; counted as `unauthorised24h` and shown on the tile as `N refused 24h`. **This data is gone**: healthd drops a batch answered `401` and never retries it — fix the header in the app and re-export. |
 | `413` | `{"ok":false,"error":"payload too large"}` | body over `VITALS_MAX_BODY_BYTES` (2 MB) | Should not happen: healthd caps a batch at 1000 samples and under 1 MB. If it fires, raise the cap rather than shrug — vitals sends no `Retry-After` with it, so healthd treats it as permanent and the batch is lost. |
 | `429` | `{"ok":false,"error":"rate limited"}` + `Retry-After: <seconds>` | a client address, the credential, or an address's failed-auth budget is over its limit (see [Rate limits](#rate-limits)) | healthd retries a `429` and waits the `Retry-After` it is given: the batch is delayed, not lost. At most one delivery row (outcome `rate-limited`) per limit per window, however many requests were refused. |
 | `404` | `{"ok":false,"error":"this port accepts POST only","endpoint":"/ingest"}` | any non-POST | You, with a browser. This port has no dashboard, no `/healthz`, nothing to read. Logged with outcome `unroutable`. |
-| `500` | `{"ok":false,"error":"internal error"}` | an unexpected failure | A bug. Unlike every `200` above, **the body is not kept** — only the delivery row is. healthd retries a `5xx` with backoff for up to seven days, so the same bytes may arrive again under the same `exportId` and `batchSequence`; if the retry hits the same bug, or the seven days run out, the batch is gone. Treat it as a defect, not as weather. |
+| `500` | `{"ok":false,"error":"internal error"}` | an unexpected failure | A bug. Unlike every `200` above, **the body is not kept** — only the delivery row is, with outcome `error`, counted as `errors24h` on `/healthz` and on `/pipe`. Rows logged before that outcome existed keep `quarantined` with status `500`, so `quarantined24h` can include them for a day after the update. healthd retries a `5xx` with backoff for up to seven days, so the same bytes may arrive again under the same `exportId` and `batchSequence`; if the retry hits the same bug, or the seven days run out, the batch is gone. Treat it as a defect, not as weather. |
 
 **A POST to the wrong path is still accepted.** `/ingest` is canonical, but any
 path is routed to the same handler and the path actually used is recorded on the
@@ -236,7 +236,7 @@ phone keyboard must not cost an export; it should be visible instead, and it is.
 |---|---|---|
 | `GET /` | `200` | The fitness page: today's rings, the week, the metric cards. See [The dashboard](#the-dashboard). |
 | `GET /pipe` | `200` | Delivery health: the log, the runs, per-type freshness, quarantine. The ops page; a run's span is its occasion when it carries one. |
-| `GET /healthz` | `200` / `503` | `503` when the store will not take the probe row — the one read route that writes, which is how `dbWritable` is proved rather than assumed. `startedAt` is when this process started (ISO, UTC) — the same instant as the one `vitals: started <ISO> commit <rev>` line it logs at startup — so a day with no deliveries reads as a receiver gap (started after it) or a phone gap (up throughout). `sha` is the full commit this process is running (40 hex), resolved once at start and held, so it does not move when the checkout does; `null` if it could not be resolved (one `WARNING` line in the log). `<rev>` in the startup line is its first 12 characters. `sha` is the one key added since the tile was built; the tile does not read it. |
+| `GET /healthz` | `200` / `503` | `503` when the store will not take the probe row — the one read route that writes, which is how `dbWritable` is proved rather than assumed. `startedAt` is when this process started (ISO, UTC) — the same instant as the one `vitals: started <ISO> commit <rev>` line it logs at startup — so a day with no deliveries reads as a receiver gap (started after it) or a phone gap (up throughout). `sha` is the full commit this process is running (40 hex), resolved once at start and held, so it does not move when the checkout does; `null` if it could not be resolved (one `WARNING` line in the log). `<rev>` in the startup line is its first 12 characters. `errors24h` counts the requests logged with status `500` in the last 24 hours; an upload cut off midway is one of them. `sha` and `errors24h` are the two keys added since the tile was built; the tile reads neither. |
 | `GET /api/summary` | `200` | The entire `/pipe` model as JSON — same numbers, same code path, so the page and anything reading it cannot drift. |
 | `GET /api/fitness` | `200` | The same, for `/`. |
 | `GET /assets/app.css` | `200` | The fitness stylesheet. |
@@ -344,6 +344,18 @@ Tables: `samples` (`uuid` PK; HeartRate also unique on `content_id`), `runs` (on
 `deliveries` (every request that reached us, including the refused ones — this is
 the table that makes silence visible), `quarantine` (raw bodies we could not
 read), `meta`.
+
+`quarantine.body` holds the bytes exactly as they arrived: as text when they are
+valid UTF-8, as a BLOB when they are not (gzip, UTF-16, a single broken byte).
+The exception is reason `bad-sample`, which holds the refused samples as
+re-encoded JSON. In rows from before the BLOBs, bytes that were not valid UTF-8
+are already replaced and cannot be recovered. To write one body to a file, byte
+for byte:
+
+```bash
+sqlite3 ~/Library/Application\ Support/vitals/vitals.db \
+  "SELECT writefile('/tmp/body.bin', CAST(body AS BLOB)) FROM quarantine WHERE id = 1;"   # -> its size in bytes
+```
 
 Back it up **without stopping the service** — `.backup` is safe against a live
 WAL database:
@@ -897,7 +909,7 @@ against. So the tile is not satisfied by it:
 | level | condition | what it is telling you |
 |---|---|---|
 | **down** | unreachable, or `dbWritable === false` | Deliveries are failing **right now** — not yet lost, but on a clock. A batch that gets no answer, or the `500` a non-writable store produces, stays queued on the phone and is retried with backoff; pending work older than seven days is dropped for good. Act on this first; everything else can wait. |
-| **warn** | nothing delivered in over 36h | With healthd's *Automatic export* off, most likely nobody opened the app — see below. Read it together with the `N refused 24h` on the delivery line: `NOTHING EVER · 3 refused 24h` is a phone with the wrong credential, a different problem from a phone nobody opened. |
+| **warn** | nothing delivered in over 36h | With healthd's *Automatic export* off, most likely nobody opened the app — see below. Read it together with the `N refused 24h` on the delivery line: `NOTHING EVER · 3 refused 24h` is a phone with the wrong credential, a different problem from a phone nobody opened. A request answered `500` does not count as a delivery either, so a receiver that only fails turns amber too. |
 | **warn** | a run truncated in the last 7 days | An export stopped before its final batch. The partial was kept; it wants re-running from the phone. |
 | **ok** | otherwise | Something arrived in the last 36h and no run is hanging. |
 

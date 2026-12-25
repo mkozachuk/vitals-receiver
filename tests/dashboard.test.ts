@@ -181,6 +181,31 @@ describe("the top strip", () => {
   });
 });
 
+describe("a request answered 500", () => {
+  beforeEach(async () => {
+    h.db.exec("CREATE TRIGGER boom BEFORE INSERT ON samples BEGIN SELECT RAISE(ABORT, 'boom'); END");
+    assert.equal((await h.post(envelope({ samples: [quantitySample()] }))).statusCode, 500);
+    h.db.exec("DROP TRIGGER boom");
+  });
+
+  it("is counted beside the quarantine count, and its row has a colour of its own", async () => {
+    const res = await page();
+    assert.match(res.html, /0 quarantined 24h, 0 all time · 1 failed 24h/);
+    assert.equal(res.html.split('<tr class="outcome-error">').length - 1, 1);
+    assert.match(DASHBOARD_CSS, /\.outcome-error td \{ color: /);
+  });
+
+  it("does not keep the pipe alive", async () => {
+    assert.equal(model().strip.lastDeliveryAt, null, "nothing has been delivered yet");
+    await h.post(fixtureBytes("probe.json"));
+    h.db.exec("UPDATE deliveries SET received_at = '2026-09-17T00:00:00.000Z' WHERE outcome = 'probe'");
+    const { strip } = model(new Date(NOW.getTime() + 1000));
+    assert.equal(strip.errors24h, 1);
+    assert.equal(strip.state, "warn");
+    assert.match(strip.stateReason, /^no delivery for \d+h/);
+  });
+});
+
 describe("freshness per metric type", () => {
   /** Ten samples of `type`, `gapMinutes` apart, the newest `agoMinutes` before `end`. */
   function series(type: string, uuidPrefix: string, end: Date, agoMinutes: number, gapMinutes: number): unknown[] {

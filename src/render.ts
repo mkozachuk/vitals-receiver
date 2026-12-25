@@ -275,7 +275,7 @@ export function renderDashboard(model: Dashboard): string {
     tile(
       "unauthorised 24h",
       formatNumber(s.unauthorised24h),
-      `401s answered · ${formatNumber(s.quarantined24h)} quarantined 24h, ${formatNumber(s.quarantinedTotal)} all time`,
+      `401s answered · ${formatNumber(s.quarantined24h)} quarantined 24h, ${formatNumber(s.quarantinedTotal)} all time · ${formatNumber(s.errors24h)} failed 24h`,
       s.unauthorised24h > 0 ? "warn" : "ok",
     ),
     tile(
@@ -571,7 +571,8 @@ table { border-collapse: collapse; width: 100%; }
 .state-amber .state-word, .state-amber .t-name { color: var(--warn); }
 .state-amber .dot { background: var(--warn); }
 .state-unknown .dot { background: var(--muted); }
-.outcome-unauthorised td { color: var(--bad); } .outcome-quarantined td { color: var(--warn); }
+.outcome-unauthorised td { color: var(--bad); } .outcome-quarantined td { color: var(--warn); } .outcome-error td { color: var(--error); }
+:root { --error: #8e1fa8; } @media (prefers-color-scheme: dark) { :root { --error: #da8fff; } }
 .spark-cell { width: 150px; }
 .spark { display: block; }
 .spark-area { fill: var(--spark-fill); stroke: none; }

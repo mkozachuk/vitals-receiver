@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { dbFileBytes } from "./dashboard.js";
 import type { Db } from "./db.js";
 import { normaliseUuid, toUtcIso, type Envelope, type Sample } from "./envelope.js";
@@ -9,7 +10,8 @@ export type Outcome =
   | "quarantined"
   | "oversize"
   | "unroutable"
-  | "rate-limited";
+  | "rate-limited"
+  | "error";
 
 export interface DeliveryRecord {
   receivedAt: string;
@@ -35,7 +37,8 @@ export interface QuarantineRecord {
   reason: string;
   detail: string | null;
   headers: Record<string, unknown>;
-  body: string;
+  /** Stored as text when it is valid UTF-8, byte for byte as a BLOB when not. */
+  body: Buffer;
   deliveryId?: number | null;
 }
 
@@ -69,6 +72,9 @@ export interface HealthSummary {
   unauthorised24h: number;
   quarantined24h: number;
   quarantinedTotal: number;
+  /** Requests logged with status 500, an upload cut off midway included. Not a
+   *  delivery: `lastDeliveryAt` ignores them. */
+  errors24h: number;
   samplesDropped: number;
   samplesDuplicate: number;
   samplesRejected: number;
@@ -380,8 +386,8 @@ export function createStore(db: Db, options: StoreOptions) {
         reason: record.reason,
         detail: record.detail,
         headers: JSON.stringify(scrubHeaders(record.headers, options.tokenHeader)),
-        body: record.body,
-        bytes: Buffer.byteLength(record.body, "utf8"),
+        body: isUtf8(record.body) ? record.body.toString("utf8") : record.body,
+        bytes: record.body.length,
         delivery_id: record.deliveryId ?? null,
       });
       return Number(info.lastInsertRowid);
@@ -417,6 +423,7 @@ export function createStore(db: Db, options: StoreOptions) {
         unauthorised24h: scalarNumber(q.outcomeSince.get({ outcome: "unauthorised", since: since24h })),
         quarantined24h: scalarNumber(q.outcomeSince.get({ outcome: "quarantined", since: since24h })),
         quarantinedTotal: scalarNumber(q.quarantineTotal.get()),
+        errors24h: scalarNumber(q.outcomeSince.get({ outcome: "error", since: since24h })),
         samplesDropped: scalarNumber(q.samplesDropped.get()),
         samplesDuplicate: scalarNumber(q.samplesDuplicate.get()),
         samplesRejected: scalarNumber(q.samplesRejected.get()),
