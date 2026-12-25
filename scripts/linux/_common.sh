@@ -9,7 +9,8 @@ UNIT_NAME="vitals.service"
 
 # node >= 22, chosen deliberately: VITALS_NODE if set (no fall-through when it
 # is unusable), else the first of PATH's node, /usr/local/bin, /usr/bin.
-# better-sqlite3 is built against the node 22 ABI, so 22 is not a preference.
+# CI tests Node 22, 24 and 26. npm ci installs better-sqlite3 for the node that
+# runs it, and the module loads only under that major version.
 node_major() { "$1" --version 2>/dev/null | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p'; }
 pick_node() {
   local c major
@@ -26,7 +27,7 @@ pick_node() {
 }
 NODE_BIN="$(pick_node || true)"
 if [ -z "$NODE_BIN" ]; then
-  echo "no node >= 22 found (better-sqlite3 is built against its ABI); set VITALS_NODE=/path/to/node" >&2
+  echo "no node >= 22 found (tested with Node 22, 24 and 26); set VITALS_NODE=/path/to/node" >&2
   exit 1
 fi
 NODE_DIR="$(dirname "$NODE_BIN")"

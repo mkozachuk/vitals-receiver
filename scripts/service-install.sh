@@ -32,10 +32,11 @@ READ_PORT="${VITALS_READ_PORT:-4780}"
 INGEST_PORT="${VITALS_INGEST_PORT:-4781}"
 
 # Pick the interpreter deliberately; do not inherit it. A Mac can easily carry
-# an older node first on PATH and node 22 somewhere else, and 22 is not a
-# preference: better-sqlite3 is compiled against the node 22 ABI. The version
-# check below only shortlists; the proof is loading the native module with the
-# binary we are about to bake into the plist, a few lines down.
+# an older node first on PATH and a usable one somewhere else. Any node from 22
+# up is accepted; CI tests Node 22, 24 and 26. npm ci installs better-sqlite3
+# for the node that runs it, and the module loads only under that major version.
+# The version check below only shortlists; the proof is loading the native
+# module with the binary we are about to bake into the plist, a few lines down.
 NODE_CANDIDATES=(
   "${VITALS_NODE:-}"
   /opt/homebrew/opt/node@22/bin/node   # Homebrew node@22, Apple silicon
@@ -64,7 +65,7 @@ if [ -z "$NODE_BIN" ]; then
   if [ -n "${VITALS_NODE:-}" ]; then
     echo "VITALS_NODE=$VITALS_NODE is not an executable node >= 22." >&2
   else
-    echo "no node >= 22 found (better-sqlite3 is built against its ABI)." >&2
+    echo "no node >= 22 found (tested with Node 22, 24 and 26)." >&2
     echo "  candidates tried: ${NODE_CANDIDATES[*]:1}" >&2
     echo "  set VITALS_NODE=/path/to/node to choose one explicitly." >&2
   fi

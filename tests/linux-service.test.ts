@@ -330,7 +330,12 @@ describe("linux scripts: install -> install -> verify -> uninstall -> uninstall 
     const first = await sh(b, INSTALL, [], ports(p));
     assert.equal(first.code, 0, first.out);
     const unit = fs.readFileSync(b.unitFile, "utf8");
-    assert.match(unit, new RegExp(`^ExecStart=\\S+ --import ${CHECKOUT}/node_modules/tsx/dist/loader\\.mjs ${CHECKOUT}/src/server\\.ts$`, "m"));
+    // Compared as text: the temp path may hold characters a regular expression reads as syntax.
+    const execStart = unit.split("\n").filter((l) => l.startsWith("ExecStart="));
+    assert.equal(execStart.length, 1, unit);
+    const [nodeBin = "", ...execArgs] = execStart.join("").slice("ExecStart=".length).split(" --import ");
+    assert.match(nodeBin, /^\S+$/, unit);
+    assert.deepEqual(execArgs, [`${CHECKOUT}/node_modules/tsx/dist/loader.mjs ${CHECKOUT}/src/server.ts`], unit);
     assert.match(unit, /^Environment=VITALS_READ_HOST=127\.0\.0\.1$/m);
     assert.ok(unit.includes(`Environment=VITALS_DB=${b.db}\n`), unit);
     assert.ok(unit.includes(`Environment=VITALS_TOKEN_FILE=${b.token}\n`), unit);

@@ -27,8 +27,9 @@ function TsxUrl {
 }
 
 # node >= 22, chosen deliberately: VITALS_NODE if set (no fall-through when it
-# is unusable), else the node.exe found on PATH. better-sqlite3 is built
-# against the node 22 ABI, so 22 is not a preference.
+# is unusable), else the node.exe found on PATH. CI tests Node 22, 24 and 26.
+# npm ci installs better-sqlite3 for the node that runs it, and the module
+# loads only under that major version.
 function FindNode {
   $candidates = @()
   if ($env:VITALS_NODE) {
@@ -50,7 +51,7 @@ function FindNode {
     if ($version -eq '') { $version = '(no version)' }
     [Console]::Error.WriteLine("node $version at $c is older than 22")
   }
-  Fail 'no node >= 22 found (better-sqlite3 is built against its ABI); set VITALS_NODE=C:\path\to\node.exe'
+  Fail 'no node >= 22 found (tested with Node 22, 24 and 26); set VITALS_NODE=C:\path\to\node.exe'
 }
 
 # KEY=value lines from scripts/windows/paths.ts into a hashtable. paths.ts

@@ -37,8 +37,9 @@
   every start, which is exactly the noise that makes "the error log is empty"
   stop meaning anything.
 
-  node 22 is still required -- better-sqlite3 is compiled against its ABI --
-  and the installer proves that by loading the module with the binary it is
+  The installer accepts any node from 22 up; CI tests Node 22, 24 and 26.
+  better-sqlite3 loads only under the major version that npm ci ran with, and
+  the installer proves the match by loading the module with the binary it is
   about to write in here, rather than by reading a version string.
 
   The store path is deliberately NOT set here. src/config.ts derives it from
