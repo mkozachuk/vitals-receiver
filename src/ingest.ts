@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import type { Config } from "./config.js";
 import { envelopeSchema, sampleSchema, SCHEMA_VERSION, type Sample } from "./envelope.js";
 import { clientKey, createRateLimiter, tokenKey, trustProxyFn, type RateLimiter, type Refusal } from "./ratelimit.js";
-import type { Store } from "./store.js";
+import type { Outcome, Store } from "./store.js";
 import { tokenMatches, type TokenSource } from "./token.js";
 
 /**
@@ -379,19 +379,33 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
   app.setErrorHandler((error: unknown, req, reply) => {
     const ctx = context(req);
     const tooLarge = (error as { code?: string }).code === "FST_ERR_CTP_BODY_TOO_LARGE";
-    const message = error instanceof Error ? error.message : String(error);
+    // The sender went away, or broke the HTTP, before the body was complete:
+    // Node destroys the request stream with an error, and fastify hands us that
+    // same object. Only identity tells it from a failure of ours. Any error can
+    // say "aborted", and a sender can also leave after we have failed.
+    const cut = error instanceof Error && error === req.raw.errored;
+    const outcome: Outcome = tooLarge ? "oversize" : cut ? "interrupted" : "error";
+    const message = cut
+      ? "the request broke off before its body was complete"
+      : error instanceof Error
+        ? error.message
+        : String(error);
+    // 499 is for the log only and must never be sent: nobody is there to read an
+    // answer, but if somebody were, healthd would drop the batch on a 4xx and
+    // retry it on a 500.
     const status = tooLarge ? 413 : 500;
+    const loggedStatus = cut ? 499 : status;
     store.recordDelivery({
       receivedAt: ctx.receivedAt,
       remoteAddr: ctx.remoteAddr,
       method: ctx.method,
       path: ctx.path,
-      status,
+      status: loggedStatus,
       bytes: Number(req.headers["content-length"] ?? ctx.bytes),
-      outcome: tooLarge ? "oversize" : "error",
+      outcome,
       note: tooLarge ? `body over ${config.maxBodyBytes} bytes` : message,
     });
-    log(`${ctx.receivedAt} ${status} ${tooLarge ? "oversize" : "error"} ${message}`);
+    log(`${ctx.receivedAt} ${loggedStatus} ${outcome} ${message}`);
     return reply.code(status).send({ ok: false, error: tooLarge ? "payload too large" : "internal error" });
   });
 

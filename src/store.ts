@@ -11,6 +11,7 @@ export type Outcome =
   | "oversize"
   | "unroutable"
   | "rate-limited"
+  | "interrupted"
   | "error";
 
 export interface DeliveryRecord {
@@ -72,8 +73,9 @@ export interface HealthSummary {
   unauthorised24h: number;
   quarantined24h: number;
   quarantinedTotal: number;
-  /** Requests logged with status 500, an upload cut off midway included. Not a
-   *  delivery: `lastDeliveryAt` ignores them. */
+  /** Requests logged with status 500: our own failures. An upload cut off
+   *  midway is logged as `interrupted` and is not one of them. Neither is a
+   *  delivery: `lastDeliveryAt` ignores both. */
   errors24h: number;
   samplesDropped: number;
   samplesDuplicate: number;

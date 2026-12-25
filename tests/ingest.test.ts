@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import fs from "node:fs";
+import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -572,6 +574,149 @@ describe("a request that fails is logged once, as an error", () => {
       }
     });
   }
+});
+
+describe("an upload that is cut off is logged as interrupted", () => {
+  const batch = envelope({ samples: [quantitySample()] });
+  const CREDENTIAL = `x-vitals-token: ${TOKEN}\r\n`;
+  const head = (headers: string): string => `POST /ingest HTTP/1.1\r\nHost: h\r\n${headers}\r\n`;
+  const sized = `Content-Length: ${Buffer.byteLength(batch)}\r\n`;
+  const half = batch.slice(0, 100);
+  const chunk = `64\r\n${half}\r\n`;
+
+  let on: Harness;
+  const start = async (env: Record<string, string> = {}, prepare: () => void = () => {}): Promise<void> => {
+    on = harness(env, { now: pinnedClock(new Date("2026-09-19T12:00:00.000Z")) });
+    prepare(); // fastify takes hooks only before the first request
+    // One delivery first, so that `lastDeliveryAt` has somewhere to move from.
+    await on.post(fixtureBytes("probe.json"));
+  };
+  afterEach(async () => {
+    await on.close();
+  });
+
+  type Leave = "close" | "reset" | "wait";
+  /** Sends `data` over a real socket, leaves, and returns what came back. */
+  const upload = async (data: string, leave: Leave): Promise<string> => {
+    if (!on.ingest.server.listening) await on.ingest.listen({ host: "127.0.0.1", port: 0 });
+    const asked = once(on.ingest.server, "request");
+    const socket = net.connect((on.ingest.server.address() as AddressInfo).port, "127.0.0.1");
+    let answer = "";
+    socket.setEncoding("utf8").on("data", (text) => (answer += text));
+    socket.on("error", () => {}); // a reset is the point here, not a surprise
+    const closed = once(socket, "close");
+    socket.write(data);
+    await asked;
+    if (leave === "close") socket.destroy();
+    if (leave === "reset") socket.resetAndDestroy();
+    await closed;
+    return answer;
+  };
+
+  /** The rows after the first delivery, once there are `n` of them. */
+  const logged = async (n: number): Promise<Record<string, unknown>[]> => {
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const found = rows(on.db, "SELECT status, outcome, bytes, note FROM deliveries WHERE id > 1 ORDER BY id");
+      if (found.length >= n) return found;
+      assert.ok(Date.now() < deadline, `${found.length} of ${n} rows logged after 10 s`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+
+  const COUNTERS = [
+    "errors24h", "quarantined24h", "quarantinedTotal", "unauthorised24h", "lastDeliveryAt", "lastExportAt",
+    "samplesTotal", "samplesDropped", "samplesDuplicate", "samplesRejected",
+  ];
+  const counters = async (): Promise<Record<string, unknown>[]> => {
+    const read = async (url: string) => (await on.read.inject({ method: "GET", url })).json();
+    return [await read("/healthz"), (await read("/api/summary")).strip].map((from) =>
+      Object.fromEntries(
+        COUNTERS.map((key) => {
+          assert.notEqual(from[key], undefined, key);
+          return [key, from[key]];
+        }),
+      ),
+    );
+  };
+
+  const cuts: [name: string, data: string, leave: Leave, bytes: number][] = [
+    ["the connection is closed midway", head(CREDENTIAL + sized) + half, "close", Buffer.byteLength(batch)],
+    ["the connection is reset midway", head(CREDENTIAL + sized) + half, "reset", Buffer.byteLength(batch)],
+    ["there is no credential", head("Content-Length: 5000\r\n") + "abc", "close", 5000],
+    ["the last chunk never comes", head(`${CREDENTIAL}Transfer-Encoding: chunked\r\n`) + chunk, "close", 0],
+    ["a chunk size is broken", `${head(`${CREDENTIAL}Transfer-Encoding: chunked\r\n`)}${chunk}ZZ\r\n`, "wait", 0],
+  ];
+  for (const [name, data, leave, bytes] of cuts) {
+    it(`when ${name}`, async () => {
+      await start();
+      const before = await counters();
+      const answer = await upload(data, leave);
+      // Node's own answer to broken HTTP; the 499 is never sent.
+      if (leave === "wait") assert.match(answer, /^HTTP\/1\.1 400 /);
+      else assert.equal(answer, "");
+
+      const row = { status: 499, outcome: "interrupted", bytes, note: "the request broke off before its body was complete" };
+      assert.deepEqual(await logged(1), [row]);
+      assert.equal(on.logLines.filter((line) => /^\S+Z 499 interrupted /.test(line)).length, 1);
+      assert.deepEqual(await counters(), before);
+      assert.equal(count(on.db, "quarantine"), 0);
+      const page = (await on.read.inject({ method: "GET", url: "/pipe" })).body;
+      assert.match(page, / 0 failed 24h/);
+      assert.equal(page.split('<tr class="outcome-interrupted">').length - 1, 1);
+
+      const retry = await on.post(batch);
+      assert.deepEqual(retry, { statusCode: 200, json: { ok: true, stored: 1, duplicates: 0, quarantined: 0 } });
+      assert.equal((await logged(2)).length, 2, "one row for the cut, one for the retry");
+    });
+  }
+
+  /** Our own failure: logged as 500, counted, and the retry adds one row. */
+  const isOurs = async (note: string, bytes: number): Promise<void> => {
+    assert.deepEqual(await logged(1), [{ status: 500, outcome: "error", bytes, note }]);
+    assert.deepEqual((await counters()).map((c) => c.errors24h), [1, 1]);
+    on.db.exec("DROP TRIGGER boom");
+    // From another address, so that a spent rate limit does not swallow it.
+    await on.ingest.inject({
+      method: "POST", url: "/ingest", remoteAddress: "127.0.0.2", headers: { "x-vitals-token": TOKEN }, payload: batch,
+    });
+    assert.equal((await logged(2)).length, 2, "one row for the failure, one for the retry");
+  };
+  const STORE_SAYS_ABORTED = "CREATE TRIGGER boom BEFORE INSERT ON samples BEGIN SELECT RAISE(ABORT, 'aborted'); END";
+
+  it("but a store error that says «aborted» is still an error, with the sender waiting", async () => {
+    await start();
+    on.db.exec(STORE_SAYS_ABORTED);
+    const answer = await upload(head(`${CREDENTIAL}${sized}Connection: close\r\n`) + batch, "wait");
+    assert.match(answer, /^HTTP\/1\.1 500 /);
+    await isOurs("aborted", Buffer.byteLength(batch));
+  });
+
+  it("and with the sender already gone", async () => {
+    // The body is in, and the handler starts only once the sender has left.
+    let gone = false;
+    await start({}, () => {
+      on.ingest.addHook("preHandler", async (req) => {
+        const { socket } = req.raw;
+        if (!(socket instanceof net.Socket)) return; // injected, not a connection
+        // Not `once`, which would throw on the reset itself.
+        if (!socket.closed) await new Promise((resolve) => socket.on("close", resolve));
+        gone = true;
+      });
+    });
+    on.db.exec(STORE_SAYS_ABORTED);
+    await upload(head(CREDENTIAL + sized) + batch, "reset");
+    await logged(1);
+    assert.equal(gone, true, "the sender left before the store failed");
+    await isOurs("aborted", Buffer.byteLength(batch));
+  });
+
+  it("and so is a failure before the body was read, when the sender leaves after it", async () => {
+    await start({ VITALS_RATE_IP_MAX: "1" });
+    on.db.exec("CREATE TRIGGER boom BEFORE INSERT ON deliveries WHEN new.status = 429 BEGIN SELECT RAISE(ABORT, 'boom'); END");
+    await upload(head(CREDENTIAL + sized) + half, "close");
+    await isOurs("boom", Buffer.byteLength(batch));
+  });
 });
 
 describe("tolerating a contract that only ever grows", () => {
