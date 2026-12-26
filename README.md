@@ -7,7 +7,8 @@ week, metric cards — plus an ops page that says whether the pipe is alive.
 
 **What it needs.** Node 22, 24 or 26. `npm ci` installs the `better-sqlite3`
 module for the Node that runs it, so after switching to another major version,
-run `npm ci` again.
+run `npm ci` again. npm 12 works too; its warning about blocked install scripts
+of `esbuild` and `fsevents` is expected and needs no action.
 The always-on service is a systemd user unit on Linux (see [Linux
 (systemd)](#linux-systemd)) or a per-user scheduled task on Windows (see
 [Windows](#windows)); CI installs and verifies both. On macOS it is a

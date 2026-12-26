@@ -43,6 +43,34 @@ jobs:
             "VITALS_TOKEN_FILE=$dir/token" > .env
           npm test
 
+  # npm 12 runs a dependency's install script only when `allowScripts` in
+  # package.json names it; without that `npm ci` passes and the database module
+  # does not open.
+  npm-12:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Golden fixtures are compared byte for byte: keep LF as committed.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm install -g npm@12
+      - name: npm version
+        run: npm --version | grep '^12\.'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   # NB-775: the per-user scheduled task on a real Windows host, end to end, with
   # the README's "Windows" commands in the same order. The unit tests check the
   # .ps1 files as text; this job is where Windows PowerShell runs them. Install
