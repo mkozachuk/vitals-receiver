@@ -347,8 +347,8 @@ one owner, one store — a second path buys you two half-series nobody can compa
 
 Tables: `samples` (`uuid` PK; HeartRate also unique on `content_id`), `runs` (one row per `exportId`), `batches`,
 `deliveries` (the requests that reached us, including the refused ones — this is
-the table that makes silence visible; the two kinds that leave no row are named
-in [Troubleshooting](#troubleshooting)), `quarantine` (raw bodies we could not
+the table that makes silence visible; some requests leave no row, see
+[Troubleshooting](#troubleshooting)), `quarantine` (raw bodies we could not
 read), `meta`.
 
 `quarantine.body` holds the bytes exactly as they arrived: as text when they are
@@ -1143,14 +1143,18 @@ contract](#the-response-contract) lists them all. `499` is never sent: it marks
 an upload that was cut off, and the phone got no response.
 
 **No row usually means the request never arrived**, which makes it a network or
-an address problem, not a vitals problem. Two kinds of request do reach us and
-leave no row:
+an address problem, not a vitals problem. But some requests reach us and still
+leave no row, for example:
 
 - An upload cut because vitals stopped and reached the drain cap. The service
   log then has a `WARNING drain cap` line, and healthd sends the batch again.
 - A repeat of a rate-limited request inside the same window. Only the first
   request that a limit refuses in a window gets a row (see
   [Rate limits](#rate-limits)).
+- A request whose headers break off, are malformed or are too large. Node ends
+  it before our code runs, so the sender gets a bare `4xx` or no answer.
+- A request that arrives while the delivery log cannot be written. The sender
+  gets a `500`.
 
 **401s in the delivery log.**
 The header value on the phone does not match the file. Some of them are yours:
