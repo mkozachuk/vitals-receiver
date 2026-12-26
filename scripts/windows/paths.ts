@@ -1,6 +1,6 @@
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { loadConfig } from "../../src/config.js";
+import { isEntry } from "../entry.js";
 import { effectiveEnv, LOOPBACK } from "../linux/unit.js";
 
 /**
@@ -56,8 +56,7 @@ function main(argv: string[]): number {
   return 0;
 }
 
-const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invoked) {
+if (isEntry(import.meta.url)) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (error) {

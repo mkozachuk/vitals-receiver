@@ -8,8 +8,9 @@
 // are decided there, on `uname -s`. Plain ESM and node builtins only, so it
 // runs before any dependency is installed and needs no TypeScript loader.
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -56,5 +57,14 @@ function main(argv) {
   return r.status;
 }
 
-const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invoked) process.exitCode = main(process.argv.slice(2));
+// Compared by real path, so a checkout or a file reached through a symlink
+// still runs (scripts/entry.ts, which this file must not import).
+function isEntry() {
+  if (process.argv[1] === undefined) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (isEntry()) process.exitCode = main(process.argv.slice(2));

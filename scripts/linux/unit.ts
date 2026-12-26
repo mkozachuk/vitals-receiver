@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { loadConfig } from "../../src/config.js";
+import { isEntry } from "../entry.js";
 
 /**
  * The Linux service scripts' one source for paths and the unit text.
@@ -115,8 +115,7 @@ function main(argv: string[]): number {
   return 2;
 }
 
-const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invoked) {
+if (isEntry(import.meta.url)) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (error) {

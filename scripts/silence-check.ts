@@ -1,4 +1,4 @@
-import { pathToFileURL } from "node:url";
+import { isEntry } from "./entry.js";
 
 /**
  * `npm run silence:check` -- is the phone still talking to us?
@@ -145,8 +145,7 @@ async function main(): Promise<void> {
 }
 
 // Importable for tests -- the fetch happens only when this file is invoked.
-const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invoked) {
+if (isEntry(import.meta.url)) {
   main()
     .catch((error: unknown) => {
       // Still a report, still exit 0: a crashed check is a silent check.

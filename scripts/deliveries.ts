@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { loadConfig } from "../src/config.js";
+import { isEntry } from "./entry.js";
 
 /**
  * `npm run deliveries -- [--since YYYY-MM-DD]` -- how often did healthd reach us?
@@ -197,8 +197,7 @@ export function run(argv: readonly string[], env: NodeJS.ProcessEnv, now: Date):
   return { code: 0, stdout: render(rows, timezone), stderr: "" };
 }
 
-const invoked = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invoked) {
+if (isEntry(import.meta.url)) {
   const result = run(process.argv.slice(2), process.env, new Date());
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
