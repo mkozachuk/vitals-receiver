@@ -72,6 +72,14 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
     // X-Forwarded-For counts only from a peer VITALS_TRUST_PROXY names; with
     // the default `off`, req.ip is always the socket peer.
     trustProxy: trustProxyFn(config.trustProxy),
+    // The path never decides anything here, so the router is not shown it.
+    // fastify's router decodes the path before any hook runs, and answers one
+    // it cannot decode (`/%zz`) or read as a path (`ftp://h/x`) with a bare
+    // 400: no row, no log line, and healthd drops the batch. So every request,
+    // not only a malformed one, is routed as the canonical path. `req.url` is
+    // therefore always CANONICAL_PATH; the target the sender wrote is in
+    // `req.originalUrl`, and that is what the delivery log records.
+    rewriteUrl: () => CANONICAL_PATH,
   });
 
   // Take the body verbatim, whatever the Content-Type claims, and as bytes:
@@ -135,7 +143,7 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
         receivedAt,
         remoteAddr: req.ip ?? null,
         method: req.method,
-        path: req.url,
+        path: req.originalUrl,
         status: 429,
         bytes: 0,
         outcome: "rate-limited",
@@ -181,7 +189,7 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
       receivedAt: arrival(req).toISOString(),
       remoteAddr: req.ip ?? null,
       method: req.method,
-      path: req.url,
+      path: req.originalUrl,
       bytes: raw.length,
       raw,
       headers: req.raw.headers,
@@ -354,12 +362,10 @@ export function buildIngestServer(deps: IngestDeps): FastifyInstance {
       .send({ ok: true, stored: result.stored, duplicates: result.duplicates, quarantined: rejected.length > 0 ? 1 : 0 });
   };
 
-  // Canonical path first, then any other POST path. A typo in the endpoint
-  // the owner types into the phone must not cost an export: we take the data
-  // and record the path we were called on.
+  // The one route takes a POST to any path, because `rewriteUrl` above sends
+  // them all here. A typo in the endpoint the owner types into the phone must
+  // not cost an export: we take the data and record the path we were called on.
   app.post(CANONICAL_PATH, handler);
-  app.post("/", handler);
-  app.post("/*", handler);
 
   app.setNotFoundHandler((req, reply) => {
     const ctx = context(req);
