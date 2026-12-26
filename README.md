@@ -389,8 +389,12 @@ npm run restart                                          # kickstart -k; measure
 launchctl list local.vitals.daemon                       # PID and LastExitStatus
 launchctl bootout gui/$(id -u)/local.vitals.daemon       # stop (KeepAlive will NOT bring it back)
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.vitals.daemon.plist   # start again
-npm run service:uninstall                                # remove it entirely
+npm run service:uninstall                                # remove the LaunchAgent, keep the data
 ```
+
+`npm run service:uninstall` removes the LaunchAgent and keeps the store, the
+credential and the logs. It takes no arguments: given one, it changes nothing and
+exits 2.
 
 `KeepAlive` is on, so a crash comes back by itself (measured in September 2026: `kill -9` → serving
 again in ~6.7s with the delivery log intact and the WAL recovered). `bootout` is
@@ -582,7 +586,9 @@ npm run token:mint          # writes %LOCALAPPDATA%\vitals\token
 
 If PowerShell says that running scripts is disabled on this system, it has
 blocked `npm.ps1` (the default on Windows 10 and 11). Type `npm.cmd` instead of
-`npm`; no setting has to change.
+`npm`; no setting has to change. There is a second reason to type `npm.cmd`: in
+PowerShell, older npm versions (10.9.0 for example) drop the `--` in
+`npm run <script> -- <option>`, and the option is lost.
 
 Then, in an **administrator** PowerShell, open the ingest port to the private
 network only:
@@ -644,10 +650,10 @@ but `run.ps1` sets `VITALS_READ_HOST=127.0.0.1` in the environment, which a
 
 Install is idempotent: a second run with nothing changed leaves the registered
 task as it is. `npm run service:uninstall` stops and unregisters the task and
-keeps the store, the credential and the log; `npm run service:uninstall --
--Purge` deletes those too. Uninstall works without the packages in
-`node_modules`; `-Purge` needs them (it reads the paths through them) and
-otherwise stops before anything and prints the steps to take.
+keeps the store, the credential and the log;
+`npm.cmd run service:uninstall -- -Purge` deletes those too. Uninstall works
+without the packages in `node_modules`; `-Purge` needs them (it reads the paths
+through them) and otherwise stops before anything and prints the steps to take.
 
 ```powershell
 npm run restart                         # POST /api/restart, waits for a new startedAt

@@ -234,6 +234,24 @@ describe("windows service: the .ps1 files keep to Windows PowerShell 5.1", () =>
   });
 });
 
+// PowerShell with an older npm drops the `--`, and -Purge with it.
+describe("windows service: the purge command", () => {
+  it("is always given to npm.cmd", () => {
+    const files: [string, string][] = [["README.md", fs.readFileSync(path.join(REPO, "README.md"), "utf8")]];
+    for (const f of ps1Files()) files.push([f, ps1(f)]);
+    const found = new Set<string>();
+    for (const [name, text] of files) {
+      for (const m of text.matchAll(/service:uninstall -- -Purge/g)) {
+        const before = text.slice(0, m.index);
+        assert.ok(before.endsWith("npm.cmd run "), `${name}: ${before.slice(-30)}`);
+        found.add(name);
+      }
+    }
+    assert.ok(found.has("README.md"), "README.md");
+    assert.ok(found.has("service-uninstall.ps1"), "service-uninstall.ps1");
+  });
+});
+
 // --- (c) run.ps1's restart policy ---------------------------------------------
 
 describe("windows service: run.ps1 restart policy", () => {

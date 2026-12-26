@@ -1,8 +1,8 @@
 # Remove the scheduled task and stop what it runs. Keeps the store and the
 # credential -- health data is not this script's to delete -- unless -Purge.
 #
-#   npm run service:uninstall              keep store, credential and log
-#   npm run service:uninstall -- -Purge    delete them too
+#   npm.cmd run service:uninstall              keep store, credential and log
+#   npm.cmd run service:uninstall -- -Purge    delete them too
 param([switch]$Purge)
 . (Join-Path $PSScriptRoot '_common.ps1')
 
