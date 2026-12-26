@@ -71,17 +71,42 @@ if [ -z "$NODE_BIN" ]; then
   fi
   exit 1
 fi
+# Absolute: the load check and the printed commands run from another folder,
+# and a relative VITALS_NODE has to survive that.
+abs() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+NODE_BIN="$(abs "$NODE_BIN")"
 NODE_DIR="$(dirname "$NODE_BIN")"
 echo "using node $("$NODE_BIN" --version) at $NODE_BIN"
 
 TSX="$REPO/node_modules/tsx/dist/loader.mjs"
-[ -f "$TSX" ] || { echo "dependencies missing -- run: npm install" >&2; exit 1; }
+# Printed for the user to paste: quoted for the shell, runs from any folder, and
+# puts the chosen Node first so that npm installs for that one.
+print_npm_ci() { printf '  cd %q && PATH=%q:"$PATH" npm ci\n' "$REPO" "$NODE_DIR" >&2; }
+if [ ! -f "$TSX" ]; then
+  echo "dependencies missing. Install them with the Node chosen above, then run the install again:" >&2
+  print_npm_ci
+  exit 1
+fi
 
-# The native module is the one dependency that can be present and still wrong:
-# a better-sqlite3 built against another ABI imports fine by eye and throws at
-# require time. Load it with the binary we are about to bake into the plist.
-if ! "$NODE_BIN" -e 'import("better-sqlite3").then(()=>process.exit(0),(e)=>{console.error(String(e.message).split("\n")[0]);process.exit(1)})' >/dev/null 2>&1; then
-  echo "better-sqlite3 will not load under $NODE_BIN (ABI mismatch?) -- run: npm rebuild better-sqlite3" >&2
+# The native module is the one dependency that can be present and still wrong.
+# better-sqlite3 loads its native part when a database is opened, so an import
+# alone proves nothing: open one, from the checkout, with the given Node.
+loads_module() {
+  (cd "$REPO" && "$1" -e 'import("better-sqlite3").then((m)=>{new m.default(":memory:").close();process.exit(0)}).catch(()=>process.exit(1))') >/dev/null 2>&1
+}
+if ! loads_module "$NODE_BIN"; then
+  echo "better-sqlite3 does not load under Node $("$NODE_BIN" --version) at $NODE_BIN." >&2
+  echo "Install the dependencies with that Node, then run the install again:" >&2
+  print_npm_ci
+  # A second way out, offered only when it is known to work.
+  PATH_NODE="$(command -v node || true)"
+  [ -z "$PATH_NODE" ] || PATH_NODE="$(abs "$PATH_NODE")"
+  if [ -n "$PATH_NODE" ] && [ "$PATH_NODE" != "$NODE_BIN" ] \
+    && "$PATH_NODE" -e 'const [a]=process.versions.node.split(".").map(Number); process.exit(a>=22?0:1)' 2>/dev/null \
+    && loads_module "$PATH_NODE"; then
+    echo "Or use the Node on your PATH, where it does load:" >&2
+    printf '  cd %q && VITALS_NODE=%q npm run service:install\n' "$REPO" "$PATH_NODE" >&2
+  fi
   exit 1
 fi
 

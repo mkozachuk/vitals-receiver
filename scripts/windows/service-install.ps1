@@ -11,12 +11,25 @@
 $Node = FindNode
 Write-Output ('using node ' + [string](& $Node --version) + ' at ' + $Node)
 
-# The native module is the dependency that can be present and still wrong.
+# The native module is the dependency that can be present and still wrong. It
+# loads its native part when a database is opened, so open one. Single quotes
+# only: PowerShell 5.1 strips double quotes from a native program's arguments.
 Push-Location -LiteralPath $Repo
-& $Node -e "import('better-sqlite3').then(()=>process.exit(0),()=>process.exit(1))" | Out-Null
+& $Node -e "import('better-sqlite3').then((m)=>{new m.default(':memory:').close();process.exit(0)}).catch(()=>process.exit(1))" | Out-Null
 $loaded = $LASTEXITCODE
 Pop-Location
-if ($loaded -ne 0) { Fail "better-sqlite3 will not load under $Node (ABI mismatch) -- run: npm rebuild better-sqlite3" }
+if ($loaded -ne 0) {
+  # Single quotes for the pasted line; PowerShell also reads the curly ones as quotes.
+  $quote = "(['\u2018-\u201B])"
+  $dir = (Split-Path -Parent $Node) -replace $quote, '$1$1'
+  $checkout = $Repo -replace $quote, '$1$1'
+  [Console]::Error.WriteLine('better-sqlite3 does not load under Node ' + [string](& $Node --version) + ' at ' + $Node + '.')
+  # npm ci empties node_modules before it fails on a file in use, and the uninstall
+  # needs tsx from there: so the advice to stop vitals comes before the command.
+  [Console]::Error.WriteLine('If vitals is still running, npm ci cannot delete a file it has open: stop it first with npm.cmd run service:uninstall, which keeps the data.')
+  [Console]::Error.WriteLine('Install the dependencies with that Node, then run the install again:')
+  Fail "  cd -LiteralPath '$checkout'; `$env:Path = '$dir;' + `$env:Path; npm.cmd ci"
+}
 
 $P = ReadPaths $Node
 

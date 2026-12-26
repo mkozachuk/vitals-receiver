@@ -254,10 +254,13 @@ phone keyboard must not cost an export; it should be visible instead, and it is.
 
 ```bash
 cd vitals
-npm install
+npm ci
 npm run token:mint        # writes ~/Library/Application Support/vitals/token, mode 600
 npm run service:install   # installs and starts the LaunchAgent, then verifies it
 ```
+
+If `better-sqlite3` does not load under the Node the installer picks, it stops
+and prints the `npm ci` command that repairs it.
 
 The service scripts (`service:install`, `service:uninstall`, `service:verify`)
 need launchagent-kit, a separate tool whose `lak` command renders, lints,

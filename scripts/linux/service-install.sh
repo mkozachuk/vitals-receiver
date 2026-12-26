@@ -11,11 +11,18 @@ set -euo pipefail
 # shellcheck source=scripts/linux/_common.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_common.sh"
 
+# Absolute: a relative VITALS_NODE has to survive the change of folder below.
+case "$NODE_BIN" in /*) ;; *) NODE_BIN="$PWD/$NODE_BIN"; NODE_DIR="$(dirname "$NODE_BIN")" ;; esac
+
 echo "using node $("$NODE_BIN" --version) at $NODE_BIN"
 
-# The native module is the dependency that can be present and still wrong.
-if ! (cd "$REPO" && "$NODE_BIN" -e 'import("better-sqlite3").then(()=>process.exit(0),()=>process.exit(1))') >/dev/null 2>&1; then
-  echo "better-sqlite3 will not load under $NODE_BIN (ABI mismatch?) -- run: npm rebuild better-sqlite3" >&2
+# The native module is the dependency that can be present and still wrong. It
+# loads its native part when a database is opened, so open one.
+if ! (cd "$REPO" && "$NODE_BIN" -e 'import("better-sqlite3").then((m)=>{new m.default(":memory:").close();process.exit(0)}).catch(()=>process.exit(1))') >/dev/null 2>&1; then
+  echo "better-sqlite3 does not load under Node $("$NODE_BIN" --version) at $NODE_BIN." >&2
+  echo "Install the dependencies with that Node, then run the install again:" >&2
+  # For pasting into any folder; the chosen Node first, so npm installs for it.
+  printf '  cd %q && PATH=%q:"$PATH" npm ci\n' "$REPO" "$NODE_DIR" >&2
   exit 1
 fi
 
