@@ -16,6 +16,9 @@ import { after, describe, it } from "node:test";
  * wrappers around the real one, each with its own identity, and an old one),
  * and systemctl/loginctl (they only leave a marker). On Windows the second Node
  * is a copy of node.exe. The scripts run from a throwaway copy of the checkout.
+ *
+ * NB-1168: the printed lines stay valid UTF-8 for folder names with letters that
+ * the bash 3.2 of macOS cuts, so there stderr is read as bytes.
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -125,9 +128,11 @@ interface Box {
   pathWith: (node: string) => string;
 }
 
-function box(tsx: "empty" | "real" | "none"): Box {
+/** `letters`, if given, is part of the checkout's folder and of both Nodes' folders. */
+function box(tsx: "empty" | "real" | "none", letters = ""): Box {
   const root = tempRoot();
-  const checkout = path.join(root, "check out $x (1)");
+  const suffix = letters && ` ${letters}`;
+  const checkout = path.join(root, `check out $x (1)${suffix}`);
   const home = path.join(root, "home");
   const bin = path.join(root, "bin");
   const marker = path.join(root, "service-manager-called");
@@ -147,8 +152,8 @@ function box(tsx: "empty" | "real" | "none"): Box {
     return node;
   };
   // A space in the chosen folder, so the PATH part of the printed line needs its quoting.
-  const chosen = wrapper(path.join("with space", "chosen"), "chosen");
-  const other = wrapper("other", "other");
+  const chosen = wrapper(path.join(`with space${suffix}`, "chosen"), "chosen");
+  const other = wrapper(`other${suffix}`, "other");
   const old = path.join(root, "old", "node");
   // Fails only the version probe: the module would load, so the limit alone rules it out.
   write(old, `#!/bin/sh\n[ "$1" = --version ] && { echo v20.11.1; exit 0; }\ncase "$2" in *process.versions*) exit 1 ;; esac\nexit 0\n`, 0o755);
@@ -192,6 +197,37 @@ function paste(shell: string, line: string, env: NodeJS.ProcessEnv): Promise<Res
 }
 
 const SHELLS = ["/bin/bash", "/bin/zsh"].filter((s) => fs.existsSync(s));
+
+const LETTERS = "Проєкт ї ł it's";
+const LOCALES: NodeJS.ProcessEnv[] = [{ LC_ALL: "en_US.UTF-8" }, { LANG: "en_US.UTF-8" }];
+
+/** The printed lines of a failed install, read as bytes: a cut letter fails here. */
+function printed(script: string, args: string[], env: NodeJS.ProcessEnv): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    execFile("/bin/bash", [script, ...args], { cwd: "/", env, encoding: "buffer", timeout: 120_000 }, (error, _stdout, stderr) => {
+      try {
+        assert.equal(error?.code, 1, stderr.toString());
+        let text: string;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true }).decode(stderr);
+        } catch {
+          assert.fail(`stderr is not valid UTF-8, a letter was cut: ${stderr.toString()}`);
+        }
+        resolve(commands(text));
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+}
+
+function macPrinted(b: Box, env = b.env): Promise<string[]> {
+  return printed(path.join(b.checkout, "scripts", "service-install.sh"), ["--print-node"], env);
+}
+
+function linuxPrinted(b: Box, env = b.env): Promise<string[]> {
+  return printed(path.join(b.checkout, "scripts", "linux", "service-install.sh"), [], env);
+}
 
 function assertRefused(b: Box, r: Result): void {
   assert.equal(r.code, 1, r.stderr);
@@ -286,7 +322,77 @@ describe("mac installer: the database module", POSIX_ONLY, () => {
   });
 });
 
+describe("mac installer: folder names beyond ASCII", POSIX_ONLY, () => {
+  it("prints a whole npm ci line when dependencies are missing, and it repairs", async () => {
+    for (const locale of LOCALES) {
+      for (const shell of SHELLS) {
+        const b = box("none", LETTERS);
+        const env = { ...b.env, ...locale };
+        const lines = await macPrinted(b, env);
+        assert.equal(lines.length, 1, lines.join("\n"));
+        const fix = await paste(shell, lines[0] ?? "", env);
+        assert.equal(fix.code, 0, `${shell}: ${fix.stderr}`);
+        const again = await macInstall(b, "/", locale);
+        assert.equal(again.code, 0, `${shell}: ${again.stderr}`);
+      }
+    }
+  });
+
+  it("prints whole lines when the module does not load: npm ci repairs, the other Node passes", async () => {
+    for (const locale of LOCALES) {
+      for (const shell of SHELLS) {
+        const b = box("empty", LETTERS);
+        const env = { ...b.env, ...locale };
+        installedBy(b.checkout, "other");
+        const lines = await macPrinted(b, env);
+        assert.equal(lines.length, 2, lines.join("\n"));
+        const select = await paste(shell, lines[1] ?? "", env);
+        assert.equal(select.code, 0, `${shell}: ${select.stderr}`);
+        assert.ok(select.stdout.endsWith(`\n${b.other}\n`), select.stdout);
+        const fix = await paste(shell, lines[0] ?? "", env);
+        assert.equal(fix.code, 0, `${shell}: ${fix.stderr}`);
+        const again = await macInstall(b, "/", locale);
+        assert.equal(again.code, 0, `${shell}: ${again.stderr}`);
+      }
+    }
+  });
+});
+
+describe("installers: the printed lines for ASCII folder names", POSIX_ONLY, () => {
+  /** What %q makes of a printable ASCII path: a backslash before each special character. */
+  const escaped = (s: string): string => s.replace(/[^A-Za-z0-9_/.+@%:=-]/g, "\\$&");
+
+  it("are byte for byte as before", async () => {
+    for (const locale of LOCALES) {
+      const b = box("real");
+      const env = { ...b.env, ...locale };
+      installedBy(b.checkout, "other");
+      const npmCi = `  cd ${escaped(b.checkout)} && PATH=${escaped(path.dirname(b.chosen))}:"$PATH" npm ci`;
+      const select = `  cd ${escaped(b.checkout)} && VITALS_NODE=${escaped(b.other)} npm run service:install`;
+      assert.deepEqual(await macPrinted(b, env), [npmCi, select]);
+      assert.deepEqual(await linuxPrinted(b, env), [npmCi]);
+      fs.rmSync(path.join(b.checkout, "node_modules", "tsx"));
+      assert.deepEqual(await macPrinted(b, env), [npmCi]);
+    }
+  });
+});
+
 describe("linux installer: the database module", POSIX_ONLY, () => {
+  it("prints a whole npm ci line for a folder with letters beyond ASCII, and it repairs", async () => {
+    for (const locale of LOCALES) {
+      for (const shell of SHELLS) {
+        const b = box("real", LETTERS);
+        const env = { ...b.env, ...locale };
+        installedBy(b.checkout, "other");
+        const lines = await linuxPrinted(b, env);
+        assert.equal(lines.length, 1, lines.join("\n"));
+        const fix = await paste(shell, lines[0] ?? "", env);
+        assert.equal(fix.code, 0, `${shell}: ${fix.stderr}`);
+        assert.equal(fs.readFileSync(path.join(b.checkout, "node_modules", "better-sqlite3", "installed-by"), "utf8"), "chosen");
+      }
+    }
+  });
+
   it("refuses a module installed by another Node, and its one line repairs it", async () => {
     const b = box("real");
     installedBy(b.checkout, "other");

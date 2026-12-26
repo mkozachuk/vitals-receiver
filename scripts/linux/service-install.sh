@@ -16,13 +16,18 @@ case "$NODE_BIN" in /*) ;; *) NODE_BIN="$PWD/$NODE_BIN"; NODE_DIR="$(dirname "$N
 
 echo "using node $("$NODE_BIN" --version) at $NODE_BIN"
 
+# %q under the C locale: in a UTF-8 locale the bash 3.2 of macOS cuts letters
+# such as "ї" in the middle, and the copied line no longer finds the folder.
+# The setting must be a local; bash 3.2 ignores `LC_ALL=C printf`.
+quote() { local LC_ALL=C; printf '%q' "$1"; }
+
 # The native module is the dependency that can be present and still wrong. It
 # loads its native part when a database is opened, so open one.
 if ! (cd "$REPO" && "$NODE_BIN" -e 'import("better-sqlite3").then((m)=>{new m.default(":memory:").close();process.exit(0)}).catch(()=>process.exit(1))') >/dev/null 2>&1; then
   echo "better-sqlite3 does not load under Node $("$NODE_BIN" --version) at $NODE_BIN." >&2
   echo "Install the dependencies with that Node, then run the install again:" >&2
   # For pasting into any folder; the chosen Node first, so npm installs for it.
-  printf '  cd %q && PATH=%q:"$PATH" npm ci\n' "$REPO" "$NODE_DIR" >&2
+  printf '  cd %s && PATH=%s:"$PATH" npm ci\n' "$(quote "$REPO")" "$(quote "$NODE_DIR")" >&2
   exit 1
 fi
 

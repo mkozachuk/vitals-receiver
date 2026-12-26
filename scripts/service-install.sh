@@ -79,9 +79,13 @@ NODE_DIR="$(dirname "$NODE_BIN")"
 echo "using node $("$NODE_BIN" --version) at $NODE_BIN"
 
 TSX="$REPO/node_modules/tsx/dist/loader.mjs"
+# %q under the C locale: in a UTF-8 locale the bash 3.2 of macOS cuts letters
+# such as "ї" in the middle, and the copied line no longer finds the folder.
+# The setting must be a local; bash 3.2 ignores `LC_ALL=C printf`.
+quote() { local LC_ALL=C; printf '%q' "$1"; }
 # Printed for the user to paste: quoted for the shell, runs from any folder, and
 # puts the chosen Node first so that npm installs for that one.
-print_npm_ci() { printf '  cd %q && PATH=%q:"$PATH" npm ci\n' "$REPO" "$NODE_DIR" >&2; }
+print_npm_ci() { printf '  cd %s && PATH=%s:"$PATH" npm ci\n' "$(quote "$REPO")" "$(quote "$NODE_DIR")" >&2; }
 if [ ! -f "$TSX" ]; then
   echo "dependencies missing. Install them with the Node chosen above, then run the install again:" >&2
   print_npm_ci
@@ -105,7 +109,7 @@ if ! loads_module "$NODE_BIN"; then
     && "$PATH_NODE" -e 'const [a]=process.versions.node.split(".").map(Number); process.exit(a>=22?0:1)' 2>/dev/null \
     && loads_module "$PATH_NODE"; then
     echo "Or use the Node on your PATH, where it does load:" >&2
-    printf '  cd %q && VITALS_NODE=%q npm run service:install\n' "$REPO" "$PATH_NODE" >&2
+    printf '  cd %s && VITALS_NODE=%s npm run service:install\n' "$(quote "$REPO")" "$(quote "$PATH_NODE")" >&2
   fi
   exit 1
 fi
