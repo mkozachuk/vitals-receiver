@@ -649,7 +649,12 @@ describe("an upload that is cut off is logged as interrupted", () => {
   ];
   for (const [name, data, leave, bytes] of cuts) {
     it(`when ${name}`, async () => {
-      await start();
+      const sent: number[] = []; // the status handed to the sender, read or not
+      await start({}, () => {
+        on.ingest.addHook("onSend", async (_req, reply) => {
+          sent.push(reply.statusCode);
+        });
+      });
       const before = await counters();
       const answer = await upload(data, leave);
       // Node's own answer to broken HTTP; the 499 is never sent.
@@ -658,6 +663,7 @@ describe("an upload that is cut off is logged as interrupted", () => {
 
       const row = { status: 499, outcome: "interrupted", bytes, note: "the request broke off before its body was complete" };
       assert.deepEqual(await logged(1), [row]);
+      assert.deepEqual(sent, [200, 500], "499 is for the log only, never for the sender");
       assert.equal(on.logLines.filter((line) => /^\S+Z 499 interrupted /.test(line)).length, 1);
       assert.deepEqual(await counters(), before);
       assert.equal(count(on.db, "quarantine"), 0);

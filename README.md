@@ -346,8 +346,9 @@ anything that gets pushed. Override with `VITALS_DB` if you must, but one daemon
 one owner, one store — a second path buys you two half-series nobody can compare.
 
 Tables: `samples` (`uuid` PK; HeartRate also unique on `content_id`), `runs` (one row per `exportId`), `batches`,
-`deliveries` (every request that reached us, including the refused ones — this is
-the table that makes silence visible), `quarantine` (raw bodies we could not
+`deliveries` (the requests that reached us, including the refused ones — this is
+the table that makes silence visible; the two kinds that leave no row are named
+in [Troubleshooting](#troubleshooting)), `quarantine` (raw bodies we could not
 read), `meta`.
 
 `quarantine.body` holds the bytes exactly as they arrived: as text when they are
@@ -1136,10 +1137,20 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST \
 `401` here is the **healthy** answer: it proves the listener is reachable and
 refusing an unauthenticated request. Connection refused or a timeout means
 something else: the daemon is down, the phone is on another network (or on
-cellular), or the Mac is asleep. Then check the delivery log — if the phone's
-attempt reached us at all, there is a row for it, and its status tells you which
-of the eight responses above it got. **No row at all means the request never
-arrived**, which makes it a network or an address problem, not a vitals problem.
+cellular), or the Mac is asleep. Then check the delivery log. If there is a row
+for the phone's attempt, its status tells you what happened: [the response
+contract](#the-response-contract) lists them all. `499` is never sent: it marks
+an upload that was cut off, and the phone got no response.
+
+**No row usually means the request never arrived**, which makes it a network or
+an address problem, not a vitals problem. Two kinds of request do reach us and
+leave no row:
+
+- An upload cut because vitals stopped and reached the drain cap. The service
+  log then has a `WARNING drain cap` line, and healthd sends the batch again.
+- A repeat of a rate-limited request inside the same window. Only the first
+  request that a limit refuses in a window gets a row (see
+  [Rate limits](#rate-limits)).
 
 **401s in the delivery log.**
 The header value on the phone does not match the file. Some of them are yours:
