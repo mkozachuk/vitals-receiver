@@ -318,12 +318,14 @@ own output, and the rows age out of the 24h counter by themselves.
 
 ```bash
 npm run service:logs                            # tail -f the daemon log
-tail -n 50 ~/Library/Logs/vitals/vitals.log     # one line per POST
+tail -n 50 ~/Library/Logs/vitals/vitals.log     # usually one line per POST
 wc -c < ~/Library/Logs/vitals/vitals.err.log    # should be 0
 ```
 
-One line per POST, including the refused ones (a non-POST answered `404` gets a
-delivery row but no log line):
+Usually one line per POST, including the refused ones. Some requests leave no
+line, for example a repeat of a rate-limited request (see
+[Troubleshooting](#troubleshooting)) or a non-POST answered `404`, which gets
+only a delivery row:
 
 ```
 2026-09-19T10:38:41.995Z 401 unauthorised bytes=265 from=192.0.2.20
@@ -1074,10 +1076,10 @@ the database, so the MCP client's user needs write permission on the store's
 Named here as open rather than quietly defaulted:
 
 - **Retention. Nothing is ever deleted in v1.** `samples` grow forever,
-  `deliveries` gain one row per request forever (including every `service:verify`
-  run), `quarantine` one body per incident at up to 2 MB each. That is a
-  deliberate v1 choice — deleting health data is not a decision code should make
-  on its own — and it is unbounded growth. Recommendation when a policy is
+  `deliveries` too, usually by one row per request (including every
+  `service:verify` run), `quarantine` one body per incident at up to 2 MB each.
+  That is a deliberate v1 choice — deleting health data is not a decision code
+  should make on its own — and it is unbounded growth. Recommendation when a policy is
   wanted: samples forever, `deliveries` pruned past 90 days, `quarantine` past 30
   with bodies capped at 256 KB.
 - **Rate limiting: shipped — see [Rate limits](#rate-limits).** What stays open

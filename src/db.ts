@@ -90,9 +90,10 @@ CREATE TABLE IF NOT EXISTS batches (
   PRIMARY KEY (export_id, sequence)
 );
 
--- The delivery log: every request that reached us, including the ones we
--- refused. The sender never reads our response body, so this table is the
--- only place our side of a conversation is recorded.
+-- The delivery log: requests that reached us, including the ones we refused.
+-- Some leave no row (README, Troubleshooting). The sender never reads our
+-- response body, so this table is the only place our side of a conversation
+-- is recorded.
 CREATE TABLE IF NOT EXISTS deliveries (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   received_at    TEXT NOT NULL,

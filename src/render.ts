@@ -466,8 +466,8 @@ export function renderDashboard(model: Dashboard): string {
     `</div></div>` +
     section("Workouts", workoutsBody, undefined, true) +
     section("Delivery log", deliveriesBody,
-      `Every request that reached us, including the ones we refused. healthd never reads our response body, ` +
-      `so this table is the only record of our side of the conversation.`, true) +
+      `Requests that reached us, including the ones we refused. Some leave no row. healthd never reads ` +
+      `our response body, so this table is the only record of our side of the conversation.`, true) +
     section("Export runs", runsBody,
       `A run with no final batch and no traffic since the cutoff is <strong>truncated</strong>: kept, never deleted. ` +
       `<em>claimed</em> is what the batches said they carried, <em>stored</em> is what we persisted.`, true) +
