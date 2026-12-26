@@ -470,6 +470,30 @@ describe("windows service: the scheduled task", () => {
     assert.match(un, /Unregister-ScheduledTask -TaskName \$TaskName -Confirm:\$false/);
   });
 
+  it("uninstall without the paths: Fail throws, -Purge stops before anything, the task still goes (NB-1164)", () => {
+    const un = ps1("service-uninstall.ps1");
+    const at = (needle: string): number => {
+      const i = un.indexOf(needle);
+      assert.ok(i >= 0, needle);
+      return i;
+    };
+    const dot = at(". (Join-Path $PSScriptRoot '_common.ps1')");
+    const fail = at("function Fail([string]$Message) { throw $Message }");
+    assert.ok(dot < fail && fail < at("$Node = FindNode"));
+    const refusal = at("if (($null -eq $P) -and $Purge) {");
+    const block = un.slice(refusal, un.indexOf("\r\n}\r\n", refusal));
+    assert.match(block, /exit 1$/);
+    for (const later of ["Get-ScheduledTask", "StopVitals", "Remove-Item"]) {
+      assert.ok(refusal + block.length < at(later), later);
+    }
+    assert.doesNotMatch(un.slice(dot, refusal), /^[^#\r\n]*\bexit\b/m);
+    assert.match(block, /Nothing was changed/);
+    const steps = ["'  1. ' + $Self)", "'  2. ' + $Repair)", "'  3. ' + $Self + ' -Purge')"].map((n) => block.indexOf(n));
+    assert.ok(steps.every((i) => i >= 0) && steps[0]! < steps[1]! && steps[1]! < steps[2]!, String(steps));
+    assert.match(un, /\$Repair = 'npm\.cmd ci'/);
+    assert.match(un, /kept: the store and the credential; their paths could not be read: ' \+ \$Reason/);
+  });
+
   it("verify names checks (a) to (d) and exits with the failure count", () => {
     const v = ps1("verify-service.ps1");
     for (const want of [

@@ -181,6 +181,92 @@ jobs:
         run: |
           if (-not ((Get-Item "$env:LOCALAPPDATA\vitals\vitals.db").Length -gt 0)) { exit 1 }
           if (-not ((Get-Item "$env:LOCALAPPDATA\vitals\token").Length -gt 0)) { exit 1 }
+      # NB-1164: uninstall without the packages. A plain `npm ci` beside the
+      # running service may fail half way; either way tsx is gone afterwards.
+      - name: install again
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npm run service:install
+      - name: npm ci beside the running service
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          $out = npm.cmd ci 2>&1 | Out-String; $code = $LASTEXITCODE; $out
+          "exit code $code"
+          if (Test-Path node_modules\tsx) { Remove-Item -Recurse -Force node_modules\tsx }
+          if (Test-Path node_modules\tsx) { 'node_modules\tsx is still there'; exit 1 }
+          $global:LASTEXITCODE = 0
+      - name: verify fails without the packages
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          $out = npm.cmd run service:verify 2>&1 | Out-String; $code = $LASTEXITCODE; $out
+          if ($code -eq 0) { 'service:verify passed without the packages'; exit 1 }
+          if (-not $out.Contains('dependencies missing')) { 'no "dependencies missing" in the output'; exit 1 }
+          $global:LASTEXITCODE = 0
+      - name: purge is refused, the service still runs
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          $out = npm.cmd run service:uninstall -- -Purge 2>&1 | Out-String; $code = $LASTEXITCODE; $out
+          if ($code -eq 0) { 'the purge was not refused'; exit 1 }
+          foreach ($want in 'Nothing was changed', 'npm.cmd ci') {
+            if (-not $out.Contains($want)) { "no '$want' in the output"; exit 1 }
+          }
+          if ($out.Contains('node:internal')) { 'a stack trace in the output'; exit 1 }
+          if (-not (Get-ScheduledTask -TaskName vitals -ErrorAction SilentlyContinue)) { 'the task is gone'; exit 1 }
+          Invoke-RestMethod http://127.0.0.1:4780/healthz
+          foreach ($f in 'vitals.db', 'token') {
+            if (-not (Test-Path "$env:LOCALAPPDATA\vitals\$f")) { "$f is gone"; exit 1 }
+          }
+          $global:LASTEXITCODE = 0
+      - name: uninstall without the packages
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          $out = npm.cmd run service:uninstall 2>&1 | Out-String; $code = $LASTEXITCODE; $out
+          if ($code -ne 0) { "uninstall failed: exit code $code"; exit 1 }
+          if (-not $out.Contains('could not be read: dependencies missing')) { 'no reason in the output'; exit 1 }
+          if (Get-ScheduledTask -TaskName vitals -ErrorAction SilentlyContinue) { 'the task is still there'; exit 1 }
+          $left = @(Get-CimInstance Win32_Process | Where-Object {
+            ([string]$_.CommandLine).Contains("$PWD\src\server.ts") -or ([string]$_.CommandLine).Contains("$PWD\scripts\windows\run.ps1")
+          })
+          if ($left.Count -gt 0) { $left | Format-List ProcessId, CommandLine; 'a daemon process is left'; exit 1 }
+          foreach ($f in 'vitals.db', 'token') {
+            if (-not (Test-Path "$env:LOCALAPPDATA\vitals\$f")) { "$f is gone"; exit 1 }
+          }
+      - name: npm ci again
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npm.cmd ci
+      # tsx was gone above, so node never ran. Here it runs and fails, and its
+      # stack trace has to end up as one line of reason.
+      - name: a package that does not load, and a refused .env
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          function Check([string]$Reason) {
+            $out = npm.cmd run service:uninstall -- -Purge 2>&1 | Out-String; $code = $LASTEXITCODE; $out
+            if ($code -eq 0) { 'the purge was not refused'; exit 1 }
+            if (-not $out.Contains($Reason)) { "no '$Reason' in the refusal"; exit 1 }
+            if ($out.Contains('node:internal')) { 'a stack trace in the refusal'; exit 1 }
+            $out = npm.cmd run service:uninstall 2>&1 | Out-String; $code = $LASTEXITCODE; $out
+            if ($code -ne 0) { "uninstall failed: exit code $code"; exit 1 }
+            foreach ($want in 'nothing to uninstall', $Reason) {
+              if (-not $out.Contains($want)) { "no '$want' in the output"; exit 1 }
+            }
+            if ($out.Contains('node:internal')) { 'a stack trace in the output'; exit 1 }
+            foreach ($f in 'vitals.db', 'token') {
+              if (-not (Test-Path "$env:LOCALAPPDATA\vitals\$f")) { "$f is gone"; exit 1 }
+            }
+          }
+          Rename-Item node_modules\esbuild esbuild-away
+          Check "the packages do not load: Cannot find package 'esbuild'"
+          Rename-Item node_modules\esbuild-away esbuild
+          Set-Content .env 'VITALS_READ_PORT=abc'
+          Check 'VITALS_READ_PORT: expected a positive number'
+          Remove-Item .env
+      - name: purge
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          $out = npm.cmd run service:uninstall -- -Purge 2>&1 | Out-String; $code = $LASTEXITCODE; $out
+          if ($code -ne 0) { "purge failed: exit code $code"; exit 1 }
+          foreach ($f in 'vitals.db', 'token') {
+            if (Test-Path "$env:LOCALAPPDATA\vitals\$f") { "$f is still there"; exit 1 }
+          }
 
   # NB-774: the real systemd user unit on a real Linux host, end to end, with
   # the README's "Linux (systemd)" commands in the same order. The unit tests
@@ -222,4 +308,38 @@ jobs:
       - run: npm run service:uninstall
       - name: store and credential kept
         run: test -s "$HOME/.local/state/vitals/vitals.db" && test -s "$HOME/.config/vitals/token"
-
+      # NB-1164: uninstall without the packages; --purge waits for them.
+      - name: install again
+        run: npm run service:install
+      - name: break the packages
+        run: |
+          rm -rf node_modules
+          if out=$(npm run service:verify 2>&1); then rc=0; else rc=$?; fi
+          echo "$out"
+          [ "$rc" != 0 ] || { echo "service:verify passed without the packages"; exit 1; }
+          grep -q 'dependencies missing' <<< "$out" || { echo "no 'dependencies missing' in the output"; exit 1; }
+      - name: purge is refused, the service still runs
+        run: |
+          if out=$(npm run service:uninstall -- --purge 2>&1); then rc=0; else rc=$?; fi
+          echo "$out"
+          [ "$rc" != 0 ] || { echo "the purge was not refused"; exit 1; }
+          grep -q 'npm ci' <<< "$out" || { echo "no 'npm ci' in the output"; exit 1; }
+          grep -q 'Nothing was changed' <<< "$out" || { echo "no 'Nothing was changed' in the output"; exit 1; }
+          systemctl --user is-active vitals.service
+          curl -fsS http://127.0.0.1:4780/healthz
+          test -s "$HOME/.local/state/vitals/vitals.db" && test -s "$HOME/.config/vitals/token"
+      - name: uninstall without the packages
+        run: |
+          if out=$(npm run service:uninstall 2>&1); then rc=0; else rc=$?; fi
+          echo "$out"
+          [ "$rc" = 0 ] || { echo "uninstall failed: exit code $rc"; exit 1; }
+          grep -q 'could not be read: dependencies missing' <<< "$out" || { echo "no reason in the output"; exit 1; }
+          [ ! -e "$HOME/.config/systemd/user/vitals.service" ] || { echo "the unit file is still there"; exit 1; }
+          if systemctl --user is-active vitals.service; then echo "the unit is still active"; exit 1; fi
+          if pgrep -f "$PWD/src/server.ts"; then echo "a daemon process is left"; exit 1; fi
+          test -s "$HOME/.local/state/vitals/vitals.db" && test -s "$HOME/.config/vitals/token"
+      - run: npm ci
+      - name: purge
+        run: |
+          npm run service:uninstall -- --purge
+          test ! -e "$HOME/.local/state/vitals/vitals.db" && test ! -e "$HOME/.config/vitals/token"

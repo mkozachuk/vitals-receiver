@@ -54,14 +54,19 @@ function FindNode {
   Fail 'no node >= 22 found (tested with Node 22, 24 and 26); set VITALS_NODE=C:\path\to\node.exe'
 }
 
-# KEY=value lines from scripts/windows/paths.ts into a hashtable. paths.ts
+# The paths from scripts/windows/paths.ts, as a hashtable. paths.ts
 # exits 1 (one line on stderr) when .env moves VITALS_READ_HOST off loopback.
 function ReadPaths([string]$Node) {
   $url = TsxUrl
   $out = @(& $Node --import $url (Join-Path $Repo 'scripts\windows\paths.ts') $Repo)
   if ($LASTEXITCODE -ne 0) { exit 1 }
+  return PathsTable $out
+}
+
+# The KEY=value lines as a hashtable.
+function PathsTable($Lines) {
   $p = @{}
-  foreach ($line in $out) {
+  foreach ($line in $Lines) {
     $s = [string]$line
     $i = $s.IndexOf('=')
     if ($i -gt 0) { $p[$s.Substring(0, $i)] = $s.Substring($i + 1) }

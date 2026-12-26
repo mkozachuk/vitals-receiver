@@ -503,7 +503,9 @@ byte-identical and does not enable, reload or restart anything.
 `npm run service:uninstall` disables and removes the unit and keeps the store
 and the credential; `bash scripts/linux/service-uninstall.sh --purge` deletes
 those too. Lingering is left on (other user services may rely on it;
-`loginctl disable-linger` turns it off).
+`loginctl disable-linger` turns it off). Uninstall works without the packages in
+`node_modules`; `--purge` needs them (it reads the paths through them) and
+otherwise stops before anything and prints the steps to take.
 
 ```bash
 npm run restart                         # systemctl --user restart vitals.service
@@ -526,11 +528,14 @@ ssh -L 4780:127.0.0.1:4780 <user>@<your-vps>    # then open http://127.0.0.1:478
 ```
 
 These steps are tested two ways. `tests/linux-service.test.ts` runs install →
-install → verify (pass and each failing check) → uninstall → `--purge` on any
-OS with stub `systemctl`/`loginctl`/`journalctl` on `PATH`. The CI job
-`linux-service` (`.github/workflows/ci.yml`) runs `npm ci`, `token:mint`, the
-real `service:install` → `service:verify`, one delivery and `npm run
-deliveries`, then `service:uninstall`, under real systemd on `ubuntu-latest`.
+install → verify (pass and each failing check) → uninstall → `--purge`, and
+uninstall with broken packages, on any OS with stub
+`systemctl`/`loginctl`/`journalctl` on `PATH`. The CI job `linux-service`
+(`.github/workflows/ci.yml`) runs `npm ci`, `token:mint`, the real
+`service:install` → `service:verify`, one delivery and `npm run deliveries`,
+then `service:uninstall`, under real systemd on `ubuntu-latest`. It then installs
+again, breaks the packages, checks that purge is refused and uninstall works,
+runs `npm ci` and purges.
 
 ### Windows
 
@@ -638,7 +643,9 @@ but `run.ps1` sets `VITALS_READ_HOST=127.0.0.1` in the environment, which a
 Install is idempotent: a second run with nothing changed leaves the registered
 task as it is. `npm run service:uninstall` stops and unregisters the task and
 keeps the store, the credential and the log; `npm run service:uninstall --
--Purge` deletes those too.
+-Purge` deletes those too. Uninstall works without the packages in
+`node_modules`; `-Purge` needs them (it reads the paths through them) and
+otherwise stops before anything and prints the steps to take.
 
 ```powershell
 npm run restart                         # POST /api/restart, waits for a new startedAt
@@ -650,10 +657,13 @@ These steps are tested two ways. `tests/windows-service.test.ts` runs on any
 OS with no PowerShell: the dispatcher per platform, the `.ps1` files against
 the PowerShell 5.1 subset (encoding, no PowerShell 7-only syntax, every cmdlet
 on an allow-list), `run.ps1`'s restart policy through its mirror
-`scripts/windows/policy.ts`, the loopback rule and the paths. The CI job
-`windows-service` (`.github/workflows/ci.yml`) runs `npm ci`, the suite,
-`token:mint`, the real `service:install` → `service:verify`, one delivery and
-`npm run deliveries`, then `service:uninstall`, on `windows-latest`.
+`scripts/windows/policy.ts`, the loopback rule, the paths and the order of the
+steps in uninstall. The CI job `windows-service` (`.github/workflows/ci.yml`) runs
+`npm ci`, the suite, `token:mint`, the real `service:install` →
+`service:verify`, one delivery and `npm run deliveries`, then
+`service:uninstall`, on `windows-latest`. It then installs again, breaks the
+packages, checks that purge is refused and uninstall works, runs `npm ci` and
+purges.
 
 ### Running it in the foreground
 

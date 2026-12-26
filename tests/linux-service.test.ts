@@ -299,6 +299,8 @@ async function deadPort(): Promise<number> {
 interface Run {
   code: number;
   out: string;
+  stdout: string;
+  err: string;
   calls: string[];
 }
 function sh(b: Box, script: string, args: string[] = [], env: NodeJS.ProcessEnv = {}): Promise<Run> {
@@ -311,7 +313,7 @@ function sh(b: Box, script: string, args: string[] = [], env: NodeJS.ProcessEnv 
       (error, stdout, stderr) => {
         const code = error ? (typeof error.code === "number" ? error.code : -1) : 0;
         const calls = fs.readFileSync(b.log, "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("node "));
-        resolve({ code, out: stdout + stderr, calls });
+        resolve({ code, out: stdout + stderr, stdout, err: stderr, calls });
       },
     );
   });
@@ -518,3 +520,171 @@ describe("scripts/service.sh dispatches on uname -s", () => {
   });
 });
 
+// --- uninstall without the paths (NB-1164) ----------------------------------------
+
+/** A checkout with no node_modules at all. */
+function bareCheckout(dir: string): string {
+  checkoutCopy(dir);
+  fs.unlinkSync(path.join(dir, "node_modules"));
+  return dir;
+}
+
+/** node_modules without esbuild. tsx is a real copy: a link would find esbuild beside its real path. */
+function noEsbuildCheckout(dir: string): string {
+  const modules = path.join(bareCheckout(dir), "node_modules");
+  const real = path.join(REPO, "node_modules");
+  fs.mkdirSync(modules);
+  for (const name of fs.readdirSync(real)) {
+    if (name === "esbuild" || name === "@esbuild") continue;
+    if (name === "tsx") fs.cpSync(path.join(real, name), path.join(modules, name), { recursive: true, dereference: true });
+    else fs.symlinkSync(path.join(real, name), path.join(modules, name));
+  }
+  return dir;
+}
+
+interface Broken {
+  name: string;
+  checkout: (dir: string) => string;
+  env: (b: Box) => NodeJS.ProcessEnv;
+  dotEnv?: string;
+  reason: RegExp;
+  repair: string;
+}
+
+const npmCi = "npm ci";
+const nodeRepair = "install Node 22 or later, or set VITALS_NODE=/path/to/node";
+const envRepair = "correct .env or the environment";
+const BROKEN: Broken[] = [
+  { name: "no packages", checkout: bareCheckout, env: () => ({}), reason: /could not be read: dependencies missing$/m, repair: npmCi },
+  { name: "esbuild missing", checkout: noEsbuildCheckout, env: () => ({}), reason: /could not be read: the packages do not load: Cannot find package 'esbuild'/, repair: npmCi },
+  {
+    name: "no usable Node",
+    checkout: checkoutCopy,
+    env: (b) => ({ VITALS_NODE: path.join(b.root, "no-such-node") }),
+    reason: /could not be read: no node >= 22 found \(tested with Node 22, 24 and 26\)$/m,
+    repair: nodeRepair,
+  },
+  {
+    name: "an old Node",
+    checkout: checkoutCopy,
+    env: (b) => {
+      const old = path.join(b.root, "node20");
+      fs.writeFileSync(old, "#!/bin/sh\necho v20.11.1\n", { mode: 0o755 });
+      return { VITALS_NODE: old };
+    },
+    reason: /could not be read: no node >= 22 found \(tested with Node 22, 24 and 26\)$/m,
+    repair: nodeRepair,
+  },
+  { name: "a refused .env", checkout: checkoutCopy, env: () => ({}), dotEnv: "VITALS_READ_HOST=0.0.0.0\n", reason: /could not be read: VITALS_READ_HOST=0\.0\.0\.0 /, repair: envRepair },
+  { name: "a port that is no number", checkout: checkoutCopy, env: () => ({ VITALS_READ_PORT: "abc" }), reason: /could not be read: VITALS_READ_PORT: expected a positive number/, repair: envRepair },
+];
+
+describe("linux uninstall: the paths cannot be read", () => {
+  const skip = process.platform === "win32" && "bash scripts/linux/*.sh and service.sh: POSIX shell, stubs and file modes";
+  const NO_TRACE = (text: string): void => {
+    assert.doesNotMatch(text, /node:internal/);
+    assert.doesNotMatch(text, /\n {4}at /);
+  };
+  const scriptIn = (repo: string): string => path.join(repo, "scripts", "linux", "service-uninstall.sh");
+
+  /** A box with a unit, a store with its -wal and -shm, and a credential; and the broken checkout. */
+  function installed(c: Broken): { b: Box; script: string; data: string[]; env: NodeJS.ProcessEnv } {
+    const b = box();
+    mintFake(b);
+    const data = [b.db, `${b.db}-wal`, `${b.db}-shm`, b.token];
+    for (const f of [b.unitFile, ...data.slice(0, 3)]) {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, "x");
+    }
+    const repo = c.checkout(path.join(b.root, "repo"));
+    if (c.dotEnv !== undefined) fs.writeFileSync(path.join(repo, ".env"), c.dotEnv);
+    return { b, script: scriptIn(repo), data, env: c.env(b) };
+  }
+
+  for (const c of BROKEN) {
+    it(`${c.name}: uninstall removes the unit and keeps the data`, { skip }, async () => {
+      const { b, script, data, env } = installed(c);
+      const r = await sh(b, script, [], env);
+      assert.equal(r.code, 0, r.out);
+      assert.ok(!fs.existsSync(b.unitFile), "unit removed");
+      for (const want of ["systemctl --user disable --now vitals.service", "systemctl --user daemon-reload"]) {
+        assert.ok(r.calls.includes(want), `${want}: ${JSON.stringify(r.calls)}`);
+      }
+      for (const f of data) assert.ok(fs.existsSync(f), `kept ${f}`);
+      assert.match(r.stdout, c.reason);
+      assert.ok(!r.out.includes(b.db) && !r.out.includes(b.token), r.out);
+      NO_TRACE(r.out);
+
+      const again = await sh(b, script, [], env);
+      assert.equal(again.code, 0, again.out);
+      assert.match(again.out, /nothing to uninstall/);
+    });
+
+    it(`${c.name}: --purge changes nothing and says the way out`, { skip }, async () => {
+      const { b, script, data, env } = installed(c);
+      const r = await sh(b, script, ["--purge"], env);
+      assert.notEqual(r.code, 0, r.out);
+      for (const f of [b.unitFile, ...data]) assert.ok(fs.existsSync(f), `untouched ${f}`);
+      assert.deepEqual(r.calls.filter((x) => x.startsWith("systemctl")), []);
+      assert.match(r.err, c.reason);
+      assert.match(r.err, /Nothing was changed/);
+      const self = "bash scripts/linux/service-uninstall.sh";
+      assert.ok(r.err.includes(`  1. ${self}\n  2. ${c.repair}\n  3. ${self} --purge\n`), r.err);
+      NO_TRACE(r.out);
+
+      // Repaired: purge works with the unit there, and with no unit left.
+      for (const unit of [true, false]) {
+        for (const f of data) fs.writeFileSync(f, "x");
+        if (!unit) fs.rmSync(b.unitFile, { force: true });
+        const good = await sh(b, UNINSTALL, ["--purge"]);
+        assert.equal(good.code, 0, good.out);
+        for (const f of [b.unitFile, ...data]) assert.ok(!fs.existsSync(f), `gone ${f}`);
+        for (const f of data) fs.mkdirSync(path.dirname(f), { recursive: true });
+      }
+    });
+  }
+
+  for (const kind of ["absolute", "relative", "empty", "unset"] as const) {
+    it(`XDG_CONFIG_HOME ${kind}: the same unit file with and without the packages`, { skip }, async () => {
+      const b = box();
+      const home = path.join(b.home, ".config", "systemd", "user", "vitals.service");
+      let unit = home;
+      if (kind === "absolute") {
+        const other = path.join(b.root, "xdg");
+        b.env.XDG_CONFIG_HOME = other;
+        unit = path.join(other, "systemd", "user", "vitals.service");
+      } else if (kind === "relative") b.env.XDG_CONFIG_HOME = "rel/config";
+      else if (kind === "empty") b.env.XDG_CONFIG_HOME = "";
+      else delete b.env.XDG_CONFIG_HOME;
+      const script = scriptIn(bareCheckout(path.join(b.root, "repo")));
+
+      for (const s of [script, UNINSTALL]) {
+        const r = await sh(b, s);
+        assert.equal(r.code, 0, r.out);
+        assert.ok(r.stdout.split("\n").includes(`no unit at ${unit} -- nothing to uninstall`), r.out);
+      }
+      for (const f of new Set([unit, home])) {
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, "x");
+      }
+      const r = await sh(b, script);
+      assert.equal(r.code, 0, r.out);
+      assert.ok(!fs.existsSync(unit), "unit removed");
+      if (unit !== home) assert.ok(fs.existsSync(home), "the unit in ~/.config is not this one");
+    });
+  }
+
+  it("with the packages, uninstall and --purge print what they always did", { skip }, async () => {
+    const b = box();
+    fs.mkdirSync(path.dirname(b.unitFile), { recursive: true });
+    fs.writeFileSync(b.unitFile, "x");
+    const u = await sh(b, UNINSTALL);
+    assert.equal(u.code, 0, u.out);
+    assert.equal(u.stdout, `uninstalled vitals.service\nkept: ${b.db} and ${b.token} (--purge deletes them)\n`);
+    assert.equal(u.err, "");
+    const p = await sh(b, UNINSTALL, ["--purge"]);
+    assert.equal(p.code, 0, p.out);
+    assert.equal(p.stdout, `no unit at ${b.unitFile} -- nothing to uninstall\npurged: ${b.db} and ${b.token}\n`);
+    assert.equal(p.err, "");
+  });
+});
