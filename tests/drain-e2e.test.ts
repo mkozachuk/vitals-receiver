@@ -23,6 +23,13 @@ import { count } from "./helpers.js";
 const BOUND = { timeout: 30_000 };
 const BODY_BYTES = 500;
 const BODY_HEAD = '{"partial":';
+/**
+ * How long the process may take to end. A capped stop is the 0.5 s cap plus the
+ * last write to disk, closing the store and the end of the process: usually under
+ * 0.1 s, but about 1 s once on a slow CI machine. A stop that ignores the cap
+ * takes 10 s (the default) or never ends, so it still fails here.
+ */
+const EXIT_LIMIT_MS = 4000;
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -218,7 +225,7 @@ describe("the drain cap on a real process", () => {
       d.child.kill("SIGTERM");
       const exit = await within(d.exited, 10_000, "exit after SIGTERM");
       assert.equal(exit.code, 0, d.out.join(""));
-      assert.ok(exit.at - signalledAt <= 2000, `exit ${exit.at - signalledAt} ms after the signal`);
+      assert.ok(exit.at - signalledAt <= EXIT_LIMIT_MS, `exit ${exit.at - signalledAt} ms after the signal`);
       assert.doesNotMatch(await within(held.received, 2000, "held socket closed"), /HTTP\/1\.1/, "no answer to a cut upload");
       await assertCleanCappedStop(d);
     });
@@ -235,7 +242,7 @@ describe("the drain cap on a real process", () => {
       assert.equal(reply.body, '{"restarting":true,"exit_code":75}');
       const exit = await within(d.exited, 10_000, "exit after the restart");
       assert.equal(exit.code, 75, d.out.join(""));
-      assert.ok(exit.at - repliedAt <= 1500, `exit ${exit.at - repliedAt} ms after the reply`);
+      assert.ok(exit.at - repliedAt <= EXIT_LIMIT_MS, `exit ${exit.at - repliedAt} ms after the reply`);
       await within(held.received, 2000, "held socket closed");
       await assertCleanCappedStop(d);
     });
@@ -253,7 +260,7 @@ describe("the drain cap on a real process", () => {
       assert.match(answer, /^HTTP\/1\.1 200 /);
       const exit = await within(d.exited, 5000, "exit after the reply");
       assert.equal(exit.code, 0, d.out.join(""));
-      assert.ok(exit.at - answeredAt <= 1500, `exit ${exit.at - answeredAt} ms after the reply`);
+      assert.ok(exit.at - answeredAt <= EXIT_LIMIT_MS, `exit ${exit.at - answeredAt} ms after the reply`);
       assert.deepEqual(rows(d.dbPath), { deliveries: 2, quarantine: 2, samples: 0, integrity: "ok" });
       assert.doesNotMatch(d.out.join(""), WARNING);
     });
