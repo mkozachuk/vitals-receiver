@@ -662,8 +662,9 @@ steps in uninstall. The CI job `windows-service` (`.github/workflows/ci.yml`) ru
 `npm ci`, the suite, `token:mint`, the real `service:install` →
 `service:verify`, one delivery and `npm run deliveries`, then
 `service:uninstall`, on `windows-latest`. It then installs again, breaks the
-packages, checks that purge is refused and uninstall works, runs `npm ci` and
-purges.
+packages, checks that purge is refused and uninstall works, and runs `npm ci`.
+It checks both once more with a package that does not load and with a refused
+`.env`, and purges.
 
 ### Running it in the foreground
 
