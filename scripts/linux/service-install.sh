@@ -4,10 +4,18 @@
 #
 #   bash scripts/linux/service-install.sh      (npm run service:install on Linux)
 #
+# Takes no arguments: given one, it changes nothing and exits 2.
+#
 # Order: everything that only reads first (node, dependencies, credential,
 # render + systemd-analyze), then lingering, then the unit. A template that
 # will not render leaves an installed unit and its process untouched.
 set -euo pipefail
+# Checked before anything is looked for: whoever passes something expects more
+# than this script does.
+if [ $# -gt 0 ]; then
+  echo "service-install.sh takes no arguments: it installs the systemd user unit and starts it. Nothing was changed." >&2
+  exit 2
+fi
 # shellcheck source=scripts/linux/_common.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_common.sh"
 

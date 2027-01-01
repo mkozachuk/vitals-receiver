@@ -4,8 +4,17 @@
 #
 #   npm run service:install      (scripts/service.mjs on Windows runs this file)
 #
+# Takes no arguments: given one, it changes nothing and exits 2.
+#
 # Order: everything that only reads first (node, dependencies, credential,
 # paths), then the ACLs, then the task, then start it and verify.
+
+# Checked before anything is looked for. $args exists only while the script has
+# no CmdletBinding and no Parameter attribute.
+if ($args.Count -gt 0) {
+  [Console]::Error.WriteLine('service-install.ps1 takes no arguments: it registers the scheduled task and starts it. Nothing was changed.')
+  exit 2
+}
 . (Join-Path $PSScriptRoot '_common.ps1')
 
 $Node = FindNode

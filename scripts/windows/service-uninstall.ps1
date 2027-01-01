@@ -3,7 +3,15 @@
 #
 #   npm.cmd run service:uninstall              keep store, credential and log
 #   npm.cmd run service:uninstall -- -Purge    delete them too
+#
+# Anything else changes nothing and exits 2.
 param([switch]$Purge)
+# Checked before anything is looked for. $args exists only while the script has
+# no CmdletBinding and no Parameter attribute.
+if ($args.Count -gt 0) {
+  [Console]::Error.WriteLine('service-uninstall.ps1 takes no arguments, or -Purge alone to delete the store, the credential and the log too. Nothing was changed.')
+  exit 2
+}
 . (Join-Path $PSScriptRoot '_common.ps1')
 
 # From here on Fail throws: what is missing becomes the reason, not the end of

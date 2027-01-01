@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
+import { sandbox } from "./service-sandbox.js";
 
 /**
  * NB-1168: the Mac uninstaller stops at any argument, before `lak` is looked for.
@@ -12,17 +12,13 @@ import { after, describe, it } from "node:test";
  * These scripts act on the label of a real service, so nothing here may reach a
  * real `lak`: the environment is built from nothing, HOME is a throwaway folder,
  * LAK names a stand-in by its absolute path, and each sandbox first proves that
- * scripts/_lak.sh finds that stand-in. `uname` says Darwin, so that service.sh
- * takes the Mac branch on Linux too; `launchctl` and `lsof` only record a call.
+ * scripts/_lak.sh finds that stand-in (tests/service-sandbox.ts). `uname` says
+ * Darwin, so that service.sh takes the Mac branch on Linux too; `launchctl` and
+ * `lsof` only record a call.
  */
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BASH = "/bin/bash";
-const roots: string[] = [];
-
-after(() => {
-  for (const r of roots) fs.rmSync(r, { recursive: true, force: true });
-});
 
 const WAYS: [name: string, file: string, args: string[]][] = [
   ["service-uninstall.sh", BASH, [path.join(REPO, "scripts", "service-uninstall.sh")]],
@@ -33,50 +29,9 @@ const WAYS: [name: string, file: string, args: string[]][] = [
 const REFUSAL =
   "service-uninstall.sh takes no arguments: it removes the LaunchAgent and keeps the store, the credential and the logs. Nothing was changed.\n";
 
-interface Sandbox {
-  root: string;
-  calls: string;
-  env: NodeJS.ProcessEnv;
-}
-
-function plant(file: string, text: string): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text, { mode: 0o755 });
-}
-
-function sandbox(): Sandbox {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vitals-uninstall-")));
-  roots.push(root);
-  const home = path.join(root, "home");
-  const bin = path.join(root, "bin");
-  const tmp = path.join(root, "tmp");
-  for (const d of [home, bin, tmp]) fs.mkdirSync(d);
-  const calls = path.join(root, "calls");
-  const lak = path.join(root, "kit", "lak");
-  plant(lak, `#!/bin/sh\necho "lak $*" >> '${calls}'\nexit "\${LAK_RC:-0}"\n`);
-  plant(path.join(bin, "uname"), "#!/bin/sh\necho Darwin\n");
-  for (const name of ["launchctl", "lsof"]) plant(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> '${calls}'\n`);
-  const env: NodeJS.ProcessEnv = {
-    HOME: home,
-    USER: "tester",
-    TMPDIR: tmp,
-    PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
-    LAK: lak,
-  };
-  const found = spawnSync(BASH, ["--noprofile", "--norc", "-c", '. "$1"; printf "%s" "$LAK_BIN"', "lak-test", path.join(REPO, "scripts", "_lak.sh")], {
-    env,
-    encoding: "utf8",
-    timeout: 10_000,
-  });
-  if (found.status !== 0 || found.stdout !== lak) {
-    throw new Error(`_lak.sh does not find the stand-in, so nothing is uninstalled: ${found.stdout}${found.stderr}`);
-  }
-  return { root, calls, env };
-}
-
 /** The only way an uninstall is run here. */
 function uninstall(way: (typeof WAYS)[number], args: string[], opts: { missingLak?: boolean; lakStatus?: number } = {}) {
-  const s = sandbox();
+  const s = sandbox({ repo: REPO, os: "Darwin" });
   const env: NodeJS.ProcessEnv = { ...s.env };
   if (opts.missingLak) env.LAK = path.join(s.root, "no-such-lak");
   if (opts.lakStatus !== undefined) env.LAK_RC = String(opts.lakStatus);

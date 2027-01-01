@@ -263,6 +263,9 @@ npm run service:install   # installs and starts the LaunchAgent, then verifies i
 If `better-sqlite3` does not load under the Node the installer picks, it stops
 and prints the `npm ci` command that repairs it.
 
+`service:install` takes no arguments, or `--print-node` alone (below); anything
+else stops it before anything is changed (exit 2).
+
 The service scripts (`service:install`, `service:uninstall`, `service:verify`)
 need launchagent-kit, a separate tool whose `lak` command renders, lints,
 loads, unloads and checks the LaunchAgent; vitals no longer calls `launchctl`
@@ -513,6 +516,12 @@ those too. Lingering is left on (other user services may rely on it;
 `node_modules`; `--purge` needs them (it reads the paths through them) and
 otherwise stops before anything and prints the steps to take.
 
+Install takes no arguments and uninstall takes none or `--purge`; anything else
+stops them before anything is changed (exit 2).
+`npm run service:uninstall --purge` without the `--` in the middle does not
+purge: npm keeps the option for itself, and older versions then remove the
+service and keep the data without a word.
+
 ```bash
 npm run restart                         # systemctl --user restart vitals.service
 npm run service:logs                    # journalctl --user -u vitals.service -f
@@ -539,7 +548,8 @@ uninstall with broken packages, on any OS with stub
 `systemctl`/`loginctl`/`journalctl` on `PATH`. The CI job `linux-service`
 (`.github/workflows/ci.yml`) runs `npm ci`, `token:mint`, the real
 `service:install` → `service:verify`, one delivery and `npm run deliveries`,
-then `service:uninstall`, under real systemd on `ubuntu-latest`. It then installs
+then `service:uninstall`, under real systemd on `ubuntu-latest`. Before that
+uninstall it checks that an unknown argument changes nothing. It then installs
 again, breaks the packages, checks that purge is refused and uninstall works,
 runs `npm ci` and purges.
 
@@ -654,6 +664,8 @@ keeps the store, the credential and the log;
 `npm.cmd run service:uninstall -- -Purge` deletes those too. Uninstall works
 without the packages in `node_modules`; `-Purge` needs them (it reads the paths
 through them) and otherwise stops before anything and prints the steps to take.
+Install takes no arguments and uninstall takes none or `-Purge`; anything else
+stops them before anything is changed (exit 2).
 
 ```powershell
 npm run restart                         # POST /api/restart, waits for a new startedAt
@@ -669,7 +681,8 @@ on an allow-list), `run.ps1`'s restart policy through its mirror
 steps in uninstall. The CI job `windows-service` (`.github/workflows/ci.yml`) runs
 `npm ci`, the suite, `token:mint`, the real `service:install` →
 `service:verify`, one delivery and `npm run deliveries`, then
-`service:uninstall`, on `windows-latest`. It then installs again, breaks the
+`service:uninstall`, on `windows-latest`. Before that uninstall it checks that
+an unknown argument changes nothing. It then installs again, breaks the
 packages, checks that purge is refused and uninstall works, and runs `npm ci`.
 It checks both once more with a package that does not load and with a refused
 `.env`, and purges.

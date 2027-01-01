@@ -252,6 +252,36 @@ describe("windows service: the purge command", () => {
   });
 });
 
+// $args holds what param() does not take, and only in a script that is not an
+// advanced one. So the check is pinned line by line, before the first thing run.
+describe("windows service: an unknown argument stops install and uninstall", () => {
+  const stop = (message: string): string[] => [
+    "if ($args.Count -gt 0) {",
+    `  [Console]::Error.WriteLine('${message}')`,
+    "  exit 2",
+    "}",
+  ];
+  const EXPECTED: [file: string, lines: string[]][] = [
+    ["service-install.ps1", stop("service-install.ps1 takes no arguments: it registers the scheduled task and starts it. Nothing was changed.")],
+    [
+      "service-uninstall.ps1",
+      [
+        "param([switch]$Purge)",
+        ...stop("service-uninstall.ps1 takes no arguments, or -Purge alone to delete the store, the credential and the log too. Nothing was changed."),
+      ],
+    ],
+  ];
+  for (const [file, lines] of EXPECTED) {
+    it(`${file}: nothing but the check comes before _common.ps1`, () => {
+      const all = ps1(file).split("\r\n");
+      const dot = all.indexOf(". (Join-Path $PSScriptRoot '_common.ps1')");
+      assert.ok(dot >= 0, "the dot-source line");
+      assert.deepEqual(all.slice(0, dot).filter((l) => l.trim() !== "" && !l.trimStart().startsWith("#")), lines);
+      assert.doesNotMatch(ps1(file), /\[(CmdletBinding|Parameter)/i);
+    });
+  }
+});
+
 // --- (c) run.ps1's restart policy ---------------------------------------------
 
 describe("windows service: run.ps1 restart policy", () => {

@@ -5,6 +5,8 @@
 #   bash scripts/service-install.sh --print-node  only report which node the
 #                                                 plist would get, and exit
 #
+# Anything else changes nothing and exits 2.
+#
 # Run this from a normal login shell. Some sandboxes and agent runtimes refuse
 # to register a persistent job from inside their own process; if yours does,
 # that guard is correct -- run the script from a terminal instead.
@@ -20,8 +22,15 @@
 # in order.
 set -euo pipefail
 
+# Checked before anything is looked for: whoever passes something else expects
+# more than this script does.
 PRINT_NODE=0
-[ "${1:-}" = "--print-node" ] && PRINT_NODE=1
+if [ $# -eq 1 ] && [ "$1" = "--print-node" ]; then
+  PRINT_NODE=1
+elif [ $# -gt 0 ]; then
+  echo "service-install.sh takes no arguments, or --print-node alone to report which Node it would use. Nothing was changed." >&2
+  exit 2
+fi
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="local.vitals.daemon"

@@ -5,14 +5,20 @@
 # The unit goes even when the paths cannot be read; --purge needs them, and
 # without them stops before anything.
 #
-#   bash scripts/linux/service-uninstall.sh [--purge]
+#   bash scripts/linux/service-uninstall.sh            keep the store and the credential
+#   bash scripts/linux/service-uninstall.sh --purge    delete them too
+#
+# Anything else changes nothing and exits 2.
 set -euo pipefail
+# Checked before anything is looked for: whoever passes something else expects
+# something other than what this script does.
 PURGE=0
-case "${1:-}" in
-  "") ;;
-  --purge) PURGE=1 ;;
-  *) echo "usage: service-uninstall.sh [--purge]" >&2; exit 2 ;;
-esac
+if [ $# -eq 1 ] && [ "$1" = "--purge" ]; then
+  PURGE=1
+elif [ $# -gt 0 ]; then
+  echo "service-uninstall.sh takes no arguments, or --purge alone to delete the store and the credential too. Nothing was changed." >&2
+  exit 2
+fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 UNIT_NAME="vitals.service"
