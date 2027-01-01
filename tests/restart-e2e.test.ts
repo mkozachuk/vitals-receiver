@@ -1,22 +1,22 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { REPO_ROOT } from "../src/startup.js";
 import { mintToken } from "../src/token.js";
+import { portIsFree, spawnDaemon, startDaemon, type DaemonRun } from "./daemon-start.js";
 import { git } from "./helpers.js";
 
 /**
  * RC4 / RC5 / RC6 on a real process. The daemon's own entry point
  * (`src/server.ts`) runs from a git WORKTREE of a temp repository holding a
  * copy of this checkout's src/, with a temp state dir (DB + a minted token),
- * both listeners on loopback ephemeral ports, and a stand-in for launchd's
- * KeepAlive=true: relaunch on any exit. Nothing here reads the owner's state
- * dir or the live checkout, and nothing talks to the live daemon's ports.
+ * both listeners on loopback, on ports chosen by tests/daemon-start.ts, and a
+ * stand-in for launchd's KeepAlive=true: relaunch on any exit, on the same
+ * ports. Nothing here reads the owner's state dir or the live checkout, and
+ * nothing talks to the live daemon's ports.
  *
  * Bounded (SD-480-2): the whole test fails within 30 s, and every child is
  * SIGKILLed in `finally` whatever happened.
@@ -38,26 +38,6 @@ async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
-}
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-/** True when the port can be bound again, i.e. nothing is listening on it. */
-async function portIsFree(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.once("error", () => resolve(false));
-    srv.listen(port, "127.0.0.1", () => srv.close(() => resolve(true)));
-  });
 }
 
 function request(port: number, method: string, urlPath: string, body?: string): Promise<{ status: number; body: string }> {
@@ -94,25 +74,19 @@ async function healthz(port: number, withinMs: number): Promise<{ sha: unknown; 
   }
 }
 
-interface Run {
-  child: ChildProcess;
-  out: string[];
-  exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; at: number }>;
-}
-
 /**
  * launchd's KeepAlive = true, in miniature: every exit is relaunched, after
  * `between` (where the test checks the ports were released).
  */
 class Supervisor {
-  runs: Run[] = [];
+  runs: DaemonRun[] = [];
   private stopped = false;
   constructor(
-    private readonly launch: () => Run,
+    private readonly launch: () => DaemonRun,
     private readonly between: (exit: { code: number | null }) => Promise<void>,
   ) {}
-  start(): Run {
-    const run = this.launch();
+  /** `run` is adopted when it is given: the first one is already up. */
+  start(run: DaemonRun = this.launch()): DaemonRun {
     this.runs.push(run);
     void run.exited.then(async (exit) => {
       if (this.stopped) return;
@@ -153,43 +127,15 @@ describe("restart, end to end on a real process (RC4, RC5, RC6)", () => {
       const firstSha = git(wt, "rev-parse", "HEAD");
 
       mintToken(path.join(state, "token"));
-      const ingestPort = await freePort();
-      const readPort = await freePort();
-      const env: NodeJS.ProcessEnv = {};
-      for (const [k, v] of Object.entries(process.env)) {
-        if (k.startsWith("VITALS_") || k.startsWith("GIT_") || k.startsWith("NODE_TEST") || k === "NODE_OPTIONS") continue;
-        env[k] = v;
-      }
-      Object.assign(env, {
-        VITALS_STATE_DIR: state,
-        VITALS_INGEST_HOST: "127.0.0.1",
-        VITALS_INGEST_PORT: String(ingestPort),
-        VITALS_READ_HOST: "127.0.0.1",
-        VITALS_READ_PORT: String(readPort),
-      });
-      const tsx = import.meta.resolve("tsx");
-
-      const launch = (): Run => {
-        const child = spawn(process.execPath, ["--import", tsx, path.join(wt, "src", "server.ts")], {
-          cwd: wt,
-          env,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        const out: string[] = [];
-        child.stdout?.setEncoding("utf8").on("data", (c: string) => out.push(c));
-        child.stderr?.setEncoding("utf8").on("data", (c: string) => out.push(c));
-        const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; at: number }>((resolve) =>
-          child.once("exit", (code, signal) => resolve({ code, signal, at: Date.now() })),
-        );
-        return { child, out, exited };
-      };
+      const up = await startDaemon((p) => spawnDaemon(wt, state, p));
+      const { ingestPort, readPort } = up.ports;
       const freeAfterExit: boolean[] = [];
-      sup = new Supervisor(launch, async () => {
+      sup = new Supervisor(() => spawnDaemon(wt, state, up.ports), async () => {
         freeAfterExit.push((await portIsFree(readPort)) && (await portIsFree(ingestPort)));
       });
 
       // 1. Up, on the worktree's commit.
-      const first = sup.start();
+      const first = sup.start(up.run);
       const h1 = await healthz(readPort, 15_000);
       assert.equal(h1.sha, firstSha);
       assert.match(String(h1.sha), SHA);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -9,11 +9,13 @@ import { describe, it } from "node:test";
 import Database from "better-sqlite3";
 import { REPO_ROOT } from "../src/startup.js";
 import { mintToken } from "../src/token.js";
+import { portIsFree, spawnDaemon, startDaemon } from "./daemon-start.js";
 import { count } from "./helpers.js";
 
 /**
  * The drain cap on a real process: the daemon's own entry point (`src/server.ts`)
- * with a temp state dir and both listeners on loopback ephemeral ports.
+ * with a temp state dir and both listeners on loopback, on ports chosen by
+ * tests/daemon-start.ts.
  * Nothing here reads the owner's state dir or talks to the live daemon.
  *
  * Bounded (SD-480-2): each test fails within 30 s, and the child is
@@ -30,25 +32,6 @@ const BODY_HEAD = '{"partial":';
  * takes 10 s (the default) or never ends, so it still fails here.
  */
 const EXIT_LIMIT_MS = 4000;
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.once("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address() as net.AddressInfo;
-      srv.close(() => resolve(port));
-    });
-  });
-}
-
-async function portIsFree(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.once("error", () => resolve(false));
-    srv.listen(port, "127.0.0.1", () => srv.close(() => resolve(true)));
-  });
-}
 
 function request(
   port: number,
@@ -97,51 +80,18 @@ async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   }
 }
 
-/** Spawns the daemon; `track` gets the child before anything can throw. */
+/** Spawns the daemon; `track` gets it before anything after the start can throw. */
 async function start(state: string, cap: string | undefined, track: (d: Daemon) => void): Promise<Daemon> {
   const tokenFile = path.join(state, "token");
   mintToken(tokenFile);
   const token = fs.readFileSync(tokenFile, "utf8").trim();
-  const ingestPort = await freePort();
-  const readPort = await freePort();
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (k.startsWith("VITALS_") || k.startsWith("NODE_TEST") || k === "NODE_OPTIONS") continue;
-    env[k] = v;
-  }
-  Object.assign(env, {
-    VITALS_STATE_DIR: state,
-    VITALS_INGEST_HOST: "127.0.0.1",
-    VITALS_INGEST_PORT: String(ingestPort),
-    VITALS_READ_HOST: "127.0.0.1",
-    VITALS_READ_PORT: String(readPort),
-  });
-  if (cap !== undefined) env.VITALS_DRAIN_CAP_SECONDS = cap;
-  const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), path.join(REPO_ROOT, "src", "server.ts")], {
-    cwd: REPO_ROOT,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const out: string[] = [];
-  child.stdout?.setEncoding("utf8").on("data", (c: string) => out.push(c));
-  child.stderr?.setEncoding("utf8").on("data", (c: string) => out.push(c));
-  const exited = new Promise<{ code: number | null; at: number }>((resolve) =>
-    child.once("exit", (code) => resolve({ code, at: Date.now() })),
-  );
-  const d: Daemon = { child, out, exited, ingestPort, readPort, token, dbPath: path.join(state, "vitals.db") };
+  const extra: NodeJS.ProcessEnv = cap === undefined ? {} : { VITALS_DRAIN_CAP_SECONDS: cap };
+  const { run, ports } = await startDaemon((p) => spawnDaemon(REPO_ROOT, state, p, extra));
+  const d: Daemon = { child: run.child, out: run.out, exited: run.exited, ...ports, token, dbPath: path.join(state, "vitals.db") };
   track(d);
-  const end = Date.now() + 15_000;
-  for (;;) {
-    try {
-      if ((await request(readPort, "GET", "/healthz")).status > 0) break;
-    } catch {
-      /* not up yet */
-    }
-    if (Date.now() > end) throw new Error(`no /healthz within 15 s: ${out.join("")}`);
-    await new Promise((r) => setTimeout(r, 50));
-  }
+  assert.equal((await request(d.readPort, "GET", "/healthz")).status, 200);
   // One whole delivery before the stop: it must survive it.
-  const pre = await request(ingestPort, "POST", "/ingest", "not json", {
+  const pre = await request(d.ingestPort, "POST", "/ingest", "not json", {
     "content-type": "application/json",
     "x-vitals-token": token,
   });
