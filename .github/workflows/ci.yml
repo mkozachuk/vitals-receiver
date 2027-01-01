@@ -183,7 +183,8 @@ jobs:
             if (-not $out.Contains('Nothing was changed')) { "no 'Nothing was changed' in the output"; exit 1 }
           }
           Refused 'run', 'service:install', '--', '-Wrong'
-          Refused 'run', 'service:uninstall', '--', '--purge'
+          # Not --purge: Windows PowerShell takes that for -Purge.
+          Refused 'run', 'service:uninstall', '--', '-Wrong'
           Refused 'run', 'service:uninstall', '--', '-Purge', 'extra'
           if (-not (Get-ScheduledTask -TaskName vitals -ErrorAction SilentlyContinue)) { 'the task is gone'; exit 1 }
           Invoke-RestMethod http://127.0.0.1:4780/healthz
